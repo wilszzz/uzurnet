@@ -99,7 +99,9 @@ jobs:
               pnpm build:mac --${{ matrix.arch }}
             else
               unset CSC_LINK CSC_KEY_PASSWORD CSC_NAME APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_API_KEY
-              pnpm build:mac --${{ matrix.arch }} --config.mac.identity=-
+              tr -d '\r' < build/entitlements.mac.plist > build/entitlements.mac.plist.lf && mv build/entitlements.mac.plist.lf build/entitlements.mac.plist
+              plutil -lint build/entitlements.mac.plist
+              pnpm build:mac --${{ matrix.arch }} --config.mac.identity=- --config.mac.hardenedRuntime=false
             fi
           fi
 
