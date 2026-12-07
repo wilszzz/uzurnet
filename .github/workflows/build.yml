@@ -11,6 +11,7 @@ jobs:
   build:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -76,12 +77,12 @@ jobs:
         env:
           npm_config_arch: ${{ matrix.arch }}
           npm_config_target_arch: ${{ matrix.arch }}
-          CSC_LINK: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE || '' }}
-          CSC_KEY_PASSWORD: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          CSC_NAME: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_API_KEY_ID: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY || '' }}
-          APPLE_API_ISSUER: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_ISSUER || '' }}
-          APPLE_API_KEY: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY != '' && format('~/.appstoreconnect/private_keys/AuthKey_{0}.p8', secrets.APPLE_API_KEY) || '' }}
+          RAW_CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
+          RAW_CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          RAW_CSC_NAME: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          RAW_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY }}
+          RAW_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          RAW_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' && format('~/.appstoreconnect/private_keys/AuthKey_{0}.p8', secrets.APPLE_API_KEY) || '' }}
           APPLE_CERTIFICATE_PRESENT: ${{ secrets.APPLE_CERTIFICATE != '' }}
         shell: bash
         run: |
@@ -89,8 +90,15 @@ jobs:
             pnpm build:win ${{ matrix.format }} --${{ matrix.arch }}
           else
             if [ "${{ env.APPLE_CERTIFICATE_PRESENT }}" == "true" ]; then
+              export CSC_LINK="$RAW_CSC_LINK"
+              export CSC_KEY_PASSWORD="$RAW_CSC_KEY_PASSWORD"
+              export CSC_NAME="$RAW_CSC_NAME"
+              export APPLE_API_KEY_ID="$RAW_APPLE_API_KEY_ID"
+              export APPLE_API_ISSUER="$RAW_APPLE_API_ISSUER"
+              [ -n "$RAW_APPLE_API_KEY" ] && export APPLE_API_KEY="$RAW_APPLE_API_KEY"
               pnpm build:mac --${{ matrix.arch }}
             else
+              unset CSC_LINK CSC_KEY_PASSWORD CSC_NAME APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_API_KEY
               pnpm build:mac --${{ matrix.arch }} --config.mac.identity=-
             fi
           fi
