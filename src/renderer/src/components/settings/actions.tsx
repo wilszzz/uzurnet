@@ -13,7 +13,8 @@ import {
   resetAppConfig,
   cancelUpdate
 } from '@renderer/utils/ipc'
-import { useState, useRef } from 'react'
+import { useEffect, useState, useRef } from 'react'
+import PubSub from 'pubsub-js'
 import useSWR from 'swr'
 import { useUpdaterStore } from '@renderer/store/updater-store'
 import { useShallow } from 'zustand/react/shallow'
@@ -36,7 +37,16 @@ const Actions: React.FC<ActionsProps> = (props) => {
   const { showHiddenSettings, onUnlockHiddenSettings } = props
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { data: coreVersion } = useSWR('mihomoVersion', mihomoVersion)
+  const { data: coreVersion, mutate: mutateCoreVersion } = useSWR('mihomoVersion', mihomoVersion)
+
+  useEffect(() => {
+    const token = PubSub.subscribe('mihomo-core-changed', () => {
+      mutateCoreVersion()
+    })
+    return () => {
+      PubSub.unsubscribe(token)
+    }
+  }, [mutateCoreVersion])
   const [newVersion, setNewVersion] = useState('')
   const [changelog, setChangelog] = useState('')
   const [openUpdate, setOpenUpdate] = useState(false)

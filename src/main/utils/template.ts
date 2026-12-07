@@ -33,7 +33,10 @@ export const defaultConfig: AppConfig = {
   autoSelectInterval: 10,
   autoSelectTolerance: 30,
   autoSelectExcludePatterns: '',
-  autoSelectNotify: true
+  autoSelectExcludedServers: [],
+  autoSelectNotify: true,
+  tgWsProxyEnabled: false,
+  tgWsProxyAutoUpdate: true
 }
 
 export const defaultControledMihomoConfig: Partial<MihomoConfig> = {

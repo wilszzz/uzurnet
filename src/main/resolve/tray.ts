@@ -35,6 +35,7 @@ import { quitWithoutCore } from '../core/manager'
 import { mihomoHotReloadConfig } from '../core/mihomoApi'
 import { getMixedPort } from '../core/factory'
 import { floatingWindow } from './floatingWindow'
+import { markManualProxySelection } from './autoSelector'
 import { is } from '@electron-toolkit/utils'
 import { join } from 'path'
 import { applyTheme } from './theme'
@@ -195,6 +196,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
                 checked: proxy.name === group.now,
                 click: async (): Promise<void> => {
                   await mihomoChangeProxy(group.name, proxy.name)
+                  markManualProxySelection(group.name, proxy.name)
                   if (autoCloseConnection) {
                     await mihomoCloseAllConnections()
                   }

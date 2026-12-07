@@ -900,6 +900,11 @@
   cursor: grabbing;
 }
 
+.titlebar.titlebar-mac {
+  justify-content: flex-start;
+  padding: 0 16px 0 0;
+}
+
 .titlebar-brand {
   display: flex;
   align-items: center;

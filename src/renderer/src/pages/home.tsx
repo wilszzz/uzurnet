@@ -34,7 +34,8 @@ import {
   CheckCircle2,
   ShieldCheck,
   Sparkles,
-  Radio
+  Radio,
+  ZapOff
 } from 'lucide-react'
 import { SiTelegram } from 'react-icons/si'
 import EditInfoModal from '@renderer/components/profiles/edit-info-modal'
@@ -43,9 +44,19 @@ import { useTrafficStore } from '@renderer/store/traffic-store'
 import { reopenCoreError, useCoreLifecycleStore } from '@renderer/store/core-lifecycle-store'
 import KineticWave from '@renderer/components/home/kinetic-wave'
 import { cn } from '@renderer/lib/utils'
-import { parseServerNode, getPingClass } from '@renderer/utils/proxy-node'
+import {
+  parseServerNode,
+  getPingClass,
+  isExactServerExcluded,
+  isPatternServerExcluded
+} from '@renderer/utils/proxy-node'
 import CountryFlag from '@renderer/components/common/country-flag'
 import { ServiceCheckerCard } from '@renderer/components/home/service-checker-card'
+import { platform } from '@renderer/utils/init'
+
+const isMac = platform === 'darwin'
+const dpiName = isMac ? 'SpoofDPI' : 'Zapret'
+const defaultDpiStrategy = isMac ? 'general-sni-doh' : 'general.bat'
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B'
@@ -99,7 +110,9 @@ const Home: React.FC = () => {
     sysProxy,
     proxyMode = false,
     onlyActiveDevice = false,
-    autoSelectLowestDelay = false
+    autoSelectLowestDelay = false,
+    autoSelectExcludedServers = [],
+    autoSelectExcludePatterns = ''
   } = appConfig || {}
   const { enable: writeSysProxy = true, mode } = sysProxy || {}
   const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
@@ -167,7 +180,9 @@ const Home: React.FC = () => {
           setActiveMode('zapret')
         }
       }
-    } catch {}
+    } catch {
+      /* ignore */
+    }
   }, [])
 
   useEffect(() => {
@@ -307,9 +322,9 @@ const Home: React.FC = () => {
     setLoading(true)
     try {
       if (enable) {
-        // 1. Stop Zapret if active
+        // 1. Stop DPI bypass if active
         if (zapretStatus?.running) {
-          toast.loading('Остановка Zapret перед подключением к VPN...', { id: 'switch-mode' })
+          toast.loading(`Остановка ${dpiName} перед подключением к VPN...`, { id: 'switch-mode' })
           await stopZapret()
           toast.dismiss('switch-mode')
           await refreshZapret()
@@ -366,7 +381,7 @@ const Home: React.FC = () => {
 
   const handleToggleZapret = async (): Promise<void> => {
     if (!zapretStatus?.installed) {
-      toast.info('Zapret еще не установлен. Перенаправляем на страницу установки...')
+      toast.info(`${dpiName} еще не установлен. Перенаправляем на страницу установки...`)
       navigate('/zapret')
       return
     }
@@ -374,10 +389,10 @@ const Home: React.FC = () => {
     setLoading(true)
     try {
       if (zapretStatus.running) {
-        toast.loading('Остановка Zapret...', { id: 'zapret-toggle' })
+        toast.loading(`Остановка ${dpiName}...`, { id: 'zapret-toggle' })
         await stopZapret()
         toast.dismiss('zapret-toggle')
-        toast.success('Zapret успешно остановлен')
+        toast.success(`${dpiName} успешно остановлен`)
       } else {
         // Disconnect VPN if active
         if (tun?.enable) {
@@ -390,19 +405,22 @@ const Home: React.FC = () => {
           await patchAppConfig({ proxyMode: false })
         }
 
+        const storedStrat = localStorage.getItem('uzurnet_selected_strategy')
         const strat =
-          localStorage.getItem('uzurnet_selected_strategy') ||
+          (storedStrat && zapretStatus.strategies.includes(storedStrat) ? storedStrat : null) ||
           zapretStatus.selectedStrategy ||
           zapretStatus.activeStrategy ||
           zapretStatus.strategies[0] ||
-          'general.bat'
-        toast.loading('Запуск Zapret...', { id: 'zapret-toggle' })
+          defaultDpiStrategy
+        toast.loading(`Запуск ${dpiName}...`, { id: 'zapret-toggle' })
         const res = await startZapret(strat)
         toast.dismiss('zapret-toggle')
         if (res.success) {
-          toast.success(`Zapret запущен: ${strat}`)
+          toast.success(`${dpiName} запущен: ${strat}`)
         } else {
-          toast.warning('Запрос отправлен. Проверьте права администратора.')
+          toast.warning(
+            isMac ? 'Не удалось запустить SpoofDPI.' : 'Запрос отправлен. Проверьте права администратора.'
+          )
         }
       }
       await refreshZapret()
@@ -411,7 +429,7 @@ const Home: React.FC = () => {
       await updateTrayIcon()
     } catch (e) {
       toast.dismiss('zapret-toggle')
-      toast.error(`Ошибка Zapret: ${e instanceof Error ? e.message : String(e)}`)
+      toast.error(`Ошибка ${dpiName}: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setLoading(false)
     }
@@ -419,7 +437,11 @@ const Home: React.FC = () => {
 
   const handleAutoSelectZapret = async (): Promise<void> => {
     if (!zapretStatus?.installed) {
-      toast.info('Сначала скачайте Zapret на странице Zapret DPI')
+      toast.info(
+        isMac
+          ? 'Сначала скачайте SpoofDPI на странице SpoofDPI'
+          : 'Сначала скачайте Zapret на странице Zapret DPI'
+      )
       navigate('/zapret')
       return
     }
@@ -474,19 +496,22 @@ const Home: React.FC = () => {
           ping: pingVal,
           reliability,
           active: firstGroup.now === nodeName,
+          excluded:
+            isExactServerExcluded(nodeName, autoSelectExcludedServers) ||
+            isPatternServerExcluded(nodeName, autoSelectExcludePatterns),
           badges: [itemType]
         }
       })
     }
     return [
-      { id: 'nl-04', countryCode: 'NL', name: 'Amsterdam — Ultra Fast 04', rawName: 'Amsterdam-04', ping: 34, reliability: 99, badges: ['VLESS'], active: true },
-      { id: 'de-02', countryCode: 'DE', name: 'Frankfurt — Cloud Core 02', rawName: 'Frankfurt-02', ping: 41, reliability: 98, badges: ['Hysteria 2'], active: false },
-      { id: 'fi-01', countryCode: 'FI', name: 'Helsinki — Direct Light 01', rawName: 'Helsinki-01', ping: 47, reliability: 96, badges: ['Shadowsocks'], active: false },
-      { id: 'se-03', countryCode: 'SE', name: 'Stockholm — Nordic Stream 03', rawName: 'Stockholm-03', ping: 53, reliability: 97, badges: ['VLESS'], active: false },
-      { id: 'ee-01', countryCode: 'EE', name: 'Tallinn — Enterprise Node', rawName: 'Tallinn-01', ping: 28, reliability: 99, badges: ['VLESS'], active: false },
-      { id: 'pl-01', countryCode: 'PL', name: 'Warsaw — Core 01', rawName: 'Warsaw-01', ping: 59, reliability: 95, badges: ['TUIC v5'], active: false }
+      { id: 'nl-04', countryCode: 'NL', name: 'Amsterdam — Ultra Fast 04', rawName: 'Amsterdam-04', ping: 34, reliability: 99, badges: ['VLESS'], active: true, excluded: false },
+      { id: 'de-02', countryCode: 'DE', name: 'Frankfurt — Cloud Core 02', rawName: 'Frankfurt-02', ping: 41, reliability: 98, badges: ['Hysteria 2'], active: false, excluded: false },
+      { id: 'fi-01', countryCode: 'FI', name: 'Helsinki — Direct Light 01', rawName: 'Helsinki-01', ping: 47, reliability: 96, badges: ['Shadowsocks'], active: false, excluded: false },
+      { id: 'se-03', countryCode: 'SE', name: 'Stockholm — Nordic Stream 03', rawName: 'Stockholm-03', ping: 53, reliability: 97, badges: ['VLESS'], active: false, excluded: false },
+      { id: 'ee-01', countryCode: 'EE', name: 'Tallinn — Enterprise Node', rawName: 'Tallinn-01', ping: 28, reliability: 99, badges: ['VLESS'], active: false, excluded: false },
+      { id: 'pl-01', countryCode: 'PL', name: 'Warsaw — Core 01', rawName: 'Warsaw-01', ping: 59, reliability: 95, badges: ['TUIC v5'], active: false, excluded: false }
     ]
-  }, [firstGroup, serverMetrics])
+  }, [firstGroup, serverMetrics, autoSelectExcludedServers, autoSelectExcludePatterns])
 
   if (!hasProfiles) {
     return (
@@ -590,7 +615,7 @@ const Home: React.FC = () => {
             )}
           >
             <Zap className="size-4" />
-            <span>Zapret DPI</span>
+            <span>{isMac ? 'SpoofDPI' : 'Zapret DPI'}</span>
             {isZapretSelected && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-ping ml-0.5" />
             )}
@@ -622,7 +647,9 @@ const Home: React.FC = () => {
           <div>
             <div className="hero-label">
               {activeMode === 'zapret'
-                ? 'Режим обхода: Zapret DPI (Без VPN)'
+                ? isMac
+                  ? 'Режим обхода: SpoofDPI (Без VPN)'
+                  : 'Режим обхода: Zapret DPI (Без VPN)'
                 : 'Текущее активное подключение (VPN)'}
             </div>
             <div className="hero-title-group flex items-center gap-3">
@@ -634,10 +661,13 @@ const Home: React.FC = () => {
                   <span className="hero-name">
                     {zapretStatus?.activeStrategy ||
                       (zapretStatus?.installed
-                        ? localStorage.getItem('uzurnet_selected_strategy') ||
-                          zapretStatus.selectedStrategy ||
-                          'general.bat'
-                        : 'Zapret не установлен')}
+                        ? (() => {
+                            const saved = localStorage.getItem('uzurnet_selected_strategy')
+                            const validSaved =
+                              saved && zapretStatus.strategies.includes(saved) ? saved : null
+                            return validSaved || zapretStatus.selectedStrategy || defaultDpiStrategy
+                          })()
+                        : `${dpiName} не установлен`)}
                   </span>
                   <span
                     className={cn(
@@ -834,6 +864,15 @@ const Home: React.FC = () => {
                 >
                   <ShieldCheck className="size-2.5" />
                   <span>{s.reliability}%</span>
+                </span>
+              )}
+              {s.excluded && (
+                <span
+                  title={t('autoSelect.excludedServersDesc', 'Исключён из автоподбора')}
+                  className="srv-badge text-[10px] px-2 py-0.5 rounded flex items-center gap-1 text-rose-400 bg-rose-500/10 border-rose-500/25"
+                >
+                  <ZapOff className="size-2.5" />
+                  <span>{t('autoSelect.excludedBadge', 'Без автовыбора')}</span>
                 </span>
               )}
             </div>

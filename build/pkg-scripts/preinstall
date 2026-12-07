@@ -1,14 +1,20 @@
 #!/bin/sh
 
-APP_NAME="Koala Clash"
+APP_NAME="UzurNet"
+APP_PATH="/Applications/${APP_NAME}.app"
+LEGACY_APP="/Applications/Koala Clash.app"
 
-# --- Remove old app only if it is the old fork (contains koala-mihomo) ---
-OLD_APP="/Applications/${APP_NAME}.app"
-if [ -f "$OLD_APP/Contents/MacOS/koala-mihomo" ]; then
-    pkill -f "$OLD_APP" 2>/dev/null || true
+# --- Remove legacy app only if it is the old fork (contains koala-mihomo) ---
+if [ -f "$LEGACY_APP/Contents/MacOS/koala-mihomo" ]; then
+    pkill -f "$LEGACY_APP" 2>/dev/null || true
     sleep 2
-    pkill -9 -f "$OLD_APP" 2>/dev/null || true
-    rm -rf "$OLD_APP"
+    pkill -9 -f "$LEGACY_APP" 2>/dev/null || true
+    rm -rf "$LEGACY_APP"
+fi
+
+# --- Stop running UzurNet instance before upgrade ---
+if [ -d "$APP_PATH" ]; then
+    pkill -f "$APP_PATH/Contents/MacOS/UzurNet" 2>/dev/null || true
 fi
 
 # --- Clean up old sparkle.helper service ---

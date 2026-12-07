@@ -9,6 +9,17 @@ import { addProfileItem } from '../config'
 const OLD_APP_ID = 'io.github.koala-clash'
 const MIGRATION_DONE_MARKER = '.migration-done'
 const MIGRATION_FILE = '.migration-profiles.yaml'
+const SKIPPED_MIGRATION_ENTRIES = new Set([
+  'DawnGraphiteCache',
+  'DawnWebGPUCache',
+  'GPUCache',
+  'Cache',
+  'Code Cache',
+  'SingletonLock',
+  'SingletonCookie',
+  'SingletonSocket',
+  'LOCK'
+])
 
 /**
  * Automatically migrate all Electron app data (configs, profiles, rules, themes)
@@ -37,7 +48,11 @@ export function migrateLegacyKoalaElectronData(): void {
           existsSync(path.join(oldPath, 'config.yaml')) ||
           existsSync(path.join(oldPath, 'profiles.yaml'))
         if (hasOldData) {
-          cpSync(oldPath, targetDir, { recursive: true, errorOnExist: false })
+          cpSync(oldPath, targetDir, {
+            recursive: true,
+            errorOnExist: false,
+            filter: (src) => !SKIPPED_MIGRATION_ENTRIES.has(path.basename(src))
+          })
           console.log(`[Migration]: Successfully migrated all user data from ${oldPath} to ${targetDir}`)
           break
         }

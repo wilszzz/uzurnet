@@ -548,10 +548,37 @@ export async function runAutoSelectProxy(): Promise<{
     delay: number
     testedCount: number
     excludedCount: number
+    reason?: 'switched' | 'optimal' | 'hysteresis' | 'manual_excluded_keep' | 'all_excluded' | 'all_dead'
   }[]
   message?: string
 }> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('runAutoSelectProxy'))
+}
+
+export async function getSelectableProxyNodes(): Promise<SelectableProxyNode[]> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getSelectableProxyNodes'))
+}
+
+export async function getTgWsProxyStatus(): Promise<TgWsProxyStatus> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getTgWsProxyStatus'))
+}
+
+export async function startTgWsProxy(): Promise<{ success: boolean; status: TgWsProxyStatus }> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('startTgWsProxy'))
+}
+
+export async function stopTgWsProxy(): Promise<{ success: boolean; status: TgWsProxyStatus }> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('stopTgWsProxy'))
+}
+
+export async function checkAndUpdateTgWsProxy(
+  force = true
+): Promise<{ updated: boolean; version: string | null; hasUpdate: boolean }> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('checkAndUpdateTgWsProxy', force))
+}
+
+export async function openTgWsProxyLink(): Promise<{ success: boolean; proxyUrl: string }> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('openTgWsProxyLink'))
 }
 
 export interface ServerMetricItem {

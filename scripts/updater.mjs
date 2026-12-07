@@ -20,6 +20,12 @@ if (process.env.SKIP_CHANGELOG !== '1' && !changelog.includes('Ссылки дл
   changelog += '\n### Ссылки для скачивания:\n\n#### Windows 10/11 (64-bit):\n\n'
   changelog += link(`${downloadUrl}/UzurNet_x64-setup.exe`, 'EXE', 'Установщик (64-bit)', 'windows') + ' '
   changelog += link(`${downloadUrl}/UzurNet_x64-portable.7z`, '7Z', 'Портативная версия (64-bit)', 'windows') + '\n\n'
+  changelog += '#### macOS Apple Silicon (M1–M4):\n\n'
+  changelog += link(`${downloadUrl}/UzurNet_arm64.dmg`, 'DMG', 'Образ диска (arm64)', 'apple') + ' '
+  changelog += link(`${downloadUrl}/UzurNet_arm64.pkg`, 'PKG', 'Установщик (arm64)', 'apple') + '\n\n'
+  changelog += '#### macOS Intel (x64):\n\n'
+  changelog += link(`${downloadUrl}/UzurNet_x64.dmg`, 'DMG', 'Образ диска (x64)', 'apple') + ' '
+  changelog += link(`${downloadUrl}/UzurNet_x64.pkg`, 'PKG', 'Установщик (x64)', 'apple') + '\n\n'
 }
 
 let builderMetadata = {}

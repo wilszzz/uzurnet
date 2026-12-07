@@ -42,7 +42,10 @@ nsis:
   include: build/nsis/installer.nsh
 mac:
   target:
+    - dmg
     - pkg
+  icon: build/icon.icns
+  category: public.app-category.utilities
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
@@ -53,7 +56,10 @@ mac:
     - NSDocumentsFolderUsageDescription: Application requests access to the user's Documents folder.
     - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
   artifactName: UzurNet_${arch}.${ext}
+dmg:
+  artifactName: UzurNet_${arch}.${ext}
 pkg:
+  scripts: build/pkg-scripts
   allowAnywhere: false
   allowCurrentUserHome: false
 linux:

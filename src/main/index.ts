@@ -16,6 +16,7 @@ import { execSync, spawn } from 'child_process'
 import { createElevateTaskSync } from './sys/misc'
 import { initProfileUpdater } from './core/profileUpdater'
 import { restartAutoSelectTimer, loadServerMetricsFromDisk } from './resolve/autoSelector'
+import { initTgWsProxy, stopTgWsProxyProcess } from './resolve/tgWsProxy'
 import { existsSync, writeFileSync } from 'fs'
 import { exePath, taskDir } from './utils/dirs'
 import { showFloatingWindow } from './resolve/floatingWindow'
@@ -112,10 +113,6 @@ if (
       needsFirstRunAdmin = true
     }
   }
-}
-
-if (process.platform === 'win32' && is.dev) {
-  patchControledMihomoConfig({ tun: { enable: false } })
 }
 
 const gotTheLock = app.requestSingleInstanceLock()
@@ -248,6 +245,7 @@ app.on('before-quit', async (e) => {
         quitTimeout = null
       }
       triggerSysProxy(false, false)
+      await stopTgWsProxyProcess().catch(() => {})
       await stopCore()
       app.exit()
       return
@@ -263,6 +261,7 @@ app.on('before-quit', async (e) => {
         quitTimeout = null
       }
       triggerSysProxy(false, false)
+      await stopTgWsProxyProcess().catch(() => {})
       await stopCore()
       app.exit()
     }
@@ -273,6 +272,7 @@ app.on('before-quit', async (e) => {
       quitTimeout = null
     }
     triggerSysProxy(false, false)
+    await stopTgWsProxyProcess().catch(() => {})
     await stopCore()
     app.exit()
   }
@@ -284,6 +284,7 @@ powerMonitor.on('shutdown', async () => {
     quitTimeout = null
   }
   triggerSysProxy(false, false)
+  await stopTgWsProxyProcess().catch(() => {})
   await stopCore()
   app.exit()
 })
@@ -299,6 +300,9 @@ app.whenReady().then(async () => {
   } catch (e) {
     dialog.showErrorBox(t('dialog.appInitFailed'), `${e}`)
     app.quit()
+  }
+  if (process.platform === 'win32' && is.dev) {
+    await patchControledMihomoConfig({ tun: { enable: false } })
   }
 
   // Default open or close DevTools by F12 in development
@@ -372,6 +376,8 @@ app.whenReady().then(async () => {
   if (coreStarted) {
     mainWindow?.webContents.send('core-started')
   }
+
+  void initTgWsProxy().catch((e) => console.warn('[TgWsProxy] Init error:', e))
 
   const adminActive = await isRunningAsAdmin()
   if (!adminActive && needsFirstRunAdmin) {
@@ -523,10 +529,16 @@ export async function createWindow(appConfig?: AppConfig): Promise<void> {
       y: mainWindowState.y,
       show: false,
       frame: useWindowFrame,
-      fullscreenable: false,
+      fullscreenable: process.platform === 'darwin',
       titleBarStyle: useWindowFrame ? 'default' : 'hidden',
       titleBarOverlay: false,
       autoHideMenuBar: true,
+      ...(process.platform === 'darwin'
+        ? {
+            vibrancy: 'under-window' as const,
+            visualEffectState: 'active' as const
+          }
+        : {}),
       ...(process.platform === 'linux' ? { icon: icon } : {}),
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
@@ -541,6 +553,15 @@ export async function createWindow(appConfig?: AppConfig): Promise<void> {
     mainWindow.on('maximize', () => {
       mainWindow?.webContents.send('window-maximized')
     })
+    if (process.platform === 'darwin') {
+      mainWindow.on('enter-full-screen', () => {
+        mainWindow?.webContents.send('window-maximized')
+      })
+      mainWindow.on('leave-full-screen', () => {
+        if (mainWindow) mainWindowState.saveState(mainWindow)
+        mainWindow?.webContents.send('window-unmaximized')
+      })
+    }
     mainWindow.on('ready-to-show', async () => {
       const { silentStart = false } = await getAppConfig()
       if (!silentStart) {
@@ -633,6 +654,7 @@ export async function createWindow(appConfig?: AppConfig): Promise<void> {
 
     mainWindow.on('session-end', async () => {
       triggerSysProxy(false, false)
+      await stopTgWsProxyProcess().catch(() => {})
       await stopCore()
     })
 

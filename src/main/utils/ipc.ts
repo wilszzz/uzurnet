@@ -4,7 +4,11 @@ import {
   restartAutoSelectTimer,
   getServerMetrics,
   updateServerSample,
-  recordBatchServerSamples
+  recordBatchServerSamples,
+  markManualProxySelection,
+  clearManualProxySelection,
+  handleAutoSelectExclusionsChanged,
+  getSelectableProxyNodes
 } from '../resolve/autoSelector'
 import {
   mihomoChangeProxy,
@@ -79,6 +83,13 @@ import {
   autoSelectZapretStrategy,
   saveSelectedStrategy
 } from '../resolve/zapret'
+import {
+  getTgWsProxyStatus,
+  startTgWsProxy,
+  stopTgWsProxy,
+  checkAndUpdateTgWsProxy,
+  openTgWsProxyLink
+} from '../resolve/tgWsProxy'
 import {
   checkElevateTask,
   deleteElevateTask,
@@ -239,9 +250,13 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('mihomoUpdateRuleProviders', (_e, name) =>
     ipcErrorWrapper(mihomoUpdateRuleProviders)(name)
   )
-  ipcMain.handle('mihomoChangeProxy', (_e, group, proxy) =>
-    ipcErrorWrapper(mihomoChangeProxy)(group, proxy)
-  )
+  ipcMain.handle('mihomoChangeProxy', async (_e, group, proxy) => {
+    const res = await ipcErrorWrapper(mihomoChangeProxy)(group, proxy)
+    if (!res || typeof res !== 'object' || !('invokeError' in res)) {
+      markManualProxySelection(group, proxy)
+    }
+    return res
+  })
   ipcMain.handle('mihomoUnfixedProxy', (_e, group) => ipcErrorWrapper(mihomoUnfixedProxy)(group))
   ipcMain.handle('mihomoUpgradeGeo', ipcErrorWrapper(mihomoUpgradeGeo))
   ipcMain.handle('mihomoUpgradeUI', ipcErrorWrapper(mihomoUpgradeUI))
@@ -273,12 +288,27 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('disableAutoRun', ipcErrorWrapper(disableAutoRun))
   ipcMain.handle('getAppConfig', (_e, force) => ipcErrorWrapper(getAppConfig)(force))
   ipcMain.handle('patchAppConfig', async (_e, config) => {
+    const prevAppCfg = await getAppConfig()
+    const prevExcluded = prevAppCfg.autoSelectExcludedServers || []
     const res = await ipcErrorWrapper(patchAppConfig)(config)
+    safeSend(mainWindow, 'appConfigUpdated')
     restartAutoSelectTimer()
+    if (
+      config &&
+      typeof config === 'object' &&
+      ('autoSelectExcludedServers' in config || 'autoSelectExcludePatterns' in config)
+    ) {
+      const nextExcluded = Array.isArray(config.autoSelectExcludedServers)
+        ? config.autoSelectExcludedServers
+        : prevExcluded
+      const newlyAdded = nextExcluded.filter((s: string) => !prevExcluded.includes(s))
+      void handleAutoSelectExclusionsChanged(newlyAdded)
+    }
     return res
   })
   ipcMain.handle('runAutoSelectProxy', () => ipcErrorWrapper(runAutoSelect)(true))
   ipcMain.handle('getServerMetrics', () => ipcErrorWrapper(getServerMetrics)())
+  ipcMain.handle('getSelectableProxyNodes', () => ipcErrorWrapper(getSelectableProxyNodes)())
   ipcMain.handle('getControledMihomoConfig', (_e, force) =>
     ipcErrorWrapper(getControledMihomoConfig)(force)
   )
@@ -300,7 +330,13 @@ export function registerIpcMainHandlers(): void {
   )
   ipcMain.handle('setProfileStr', (_e, id, str) => ipcErrorWrapper(setProfileStr)(id, str))
   ipcMain.handle('updateProfileItem', (_e, item) => ipcErrorWrapper(updateProfileItem)(item))
-  ipcMain.handle('changeCurrentProfile', (_e, id) => ipcErrorWrapper(changeCurrentProfile)(id))
+  ipcMain.handle('changeCurrentProfile', async (_e, id) => {
+    const res = await ipcErrorWrapper(changeCurrentProfile)(id)
+    if (!res || typeof res !== 'object' || !('invokeError' in res)) {
+      clearManualProxySelection()
+    }
+    return res
+  })
   ipcMain.handle('addProfileItem', (_e, item) => ipcErrorWrapper(addProfileItem)(item))
   ipcMain.handle('removeProfileItem', (_e, id) => ipcErrorWrapper(removeProfileItem)(id))
   ipcMain.handle('restartCore', ipcErrorWrapper(restartCore))
@@ -420,17 +456,24 @@ export function registerIpcMainHandlers(): void {
     mainWindow?.minimize()
   })
   ipcMain.handle('windowMaximize', () => {
-    if (mainWindow?.isMaximized()) {
+    if (!mainWindow) return
+    if (process.platform === 'darwin') {
+      mainWindow.setFullScreen(!mainWindow.isFullScreen())
+    } else if (mainWindow.isMaximized()) {
       mainWindow.unmaximize()
     } else {
-      mainWindow?.maximize()
+      mainWindow.maximize()
     }
   })
   ipcMain.handle('windowClose', () => {
     mainWindow?.close()
   })
   ipcMain.handle('windowIsMaximized', () => {
-    return mainWindow?.isMaximized() ?? false
+    if (!mainWindow) return false
+    if (process.platform === 'darwin') {
+      return mainWindow.isFullScreen() || mainWindow.isMaximized()
+    }
+    return mainWindow.isMaximized()
   })
   ipcMain.handle('needsFirstRunAdmin', () => needsFirstRunAdmin)
   ipcMain.handle('declineElevation', () =>
@@ -485,4 +528,13 @@ export function registerIpcMainHandlers(): void {
   ipcMain.handle('saveZapretStrategy', (_e, strategy: string) =>
     ipcErrorWrapper(async () => saveSelectedStrategy(strategy))()
   )
+
+  // TG WS Proxy Handlers
+  ipcMain.handle('getTgWsProxyStatus', () => ipcErrorWrapper(getTgWsProxyStatus)())
+  ipcMain.handle('startTgWsProxy', () => ipcErrorWrapper(startTgWsProxy)())
+  ipcMain.handle('stopTgWsProxy', () => ipcErrorWrapper(stopTgWsProxy)())
+  ipcMain.handle('checkAndUpdateTgWsProxy', (_e, force?: boolean) =>
+    ipcErrorWrapper(async () => checkAndUpdateTgWsProxy(force))()
+  )
+  ipcMain.handle('openTgWsProxyLink', () => ipcErrorWrapper(openTgWsProxyLink)())
 }

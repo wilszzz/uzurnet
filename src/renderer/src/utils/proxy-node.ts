@@ -119,3 +119,35 @@ export function getPingClass(delay: number): string {
   // Coral / orange (> 450 ms) — distinct from timeout red!
   return 'ping-high'
 }
+
+export function isExactServerExcluded(name: string, excludedServers?: string[]): boolean {
+  if (!name || !Array.isArray(excludedServers) || excludedServers.length === 0) return false
+  const trimmed = name.trim()
+  const normalized = trimmed.normalize('NFC')
+  for (const item of excludedServers) {
+    if (typeof item !== 'string') continue
+    const candidate = item.trim()
+    if (!candidate) continue
+    if (candidate === trimmed || candidate.normalize('NFC') === normalized) {
+      return true
+    }
+  }
+  return false
+}
+
+export function isPatternServerExcluded(name: string, excludePatterns?: string): boolean {
+  if (!name || !excludePatterns || !excludePatterns.trim()) return false
+  const patterns = excludePatterns
+    .split(/[\n,]/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  if (patterns.length === 0) return false
+
+  return patterns.some((p) => {
+    try {
+      return new RegExp(p, 'i').test(name)
+    } catch {
+      return new RegExp(p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(name)
+    }
+  })
+}

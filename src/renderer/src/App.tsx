@@ -85,6 +85,12 @@ const App: React.FC = () => {
   }, [])
 
   useEffect(() => {
+    if (platform === 'darwin') {
+      document.body.style.background = 'transparent'
+    }
+  }, [])
+
+  useEffect(() => {
     setNativeTheme(appTheme)
     setTheme(appTheme)
   }, [appTheme, systemTheme])
@@ -124,6 +130,7 @@ const App: React.FC = () => {
     window.electron.ipcRenderer.on('showError', handleShowError)
 
     const handleNeedsAdminSetup = async (): Promise<void> => {
+      if (platform !== 'win32') return
       const isAdmin = await checkIsAdmin().catch(() => false)
       if (!isAdmin) {
         setShowAdminRequired(true)
@@ -202,9 +209,13 @@ const App: React.FC = () => {
       className="app-window w-screen h-screen flex flex-col overflow-hidden select-none"
       style={{
         background:
-          resolvedTheme === 'dark'
-            ? 'radial-gradient(140% 120% at 50% -10%, #0c101c 0%, #05070b 60%, #020305 100%)'
-            : 'radial-gradient(140% 120% at 50% -10%, #eef2f9 0%, #e2e8f0 60%, #cbd5e1 100%)'
+          platform === 'darwin'
+            ? resolvedTheme === 'dark'
+              ? 'radial-gradient(140% 120% at 50% -10%, rgba(12, 16, 28, 0.78) 0%, rgba(5, 7, 11, 0.82) 60%, rgba(2, 3, 5, 0.88) 100%)'
+              : 'radial-gradient(140% 120% at 50% -10%, rgba(238, 242, 249, 0.75) 0%, rgba(226, 232, 240, 0.78) 60%, rgba(203, 213, 225, 0.85) 100%)'
+            : resolvedTheme === 'dark'
+              ? 'radial-gradient(140% 120% at 50% -10%, #0c101c 0%, #05070b 60%, #020305 100%)'
+              : 'radial-gradient(140% 120% at 50% -10%, #eef2f9 0%, #e2e8f0 60%, #cbd5e1 100%)'
       }}
     >
       <div className="ambient-aurora pointer-events-none fixed inset-0 overflow-hidden z-0">
@@ -303,15 +314,16 @@ const App: React.FC = () => {
       <HwidLimitAlert />
       <CoreErrorAlert />
 
-      {platform === 'darwin' && (
-        <div className="fixed top-0.5 -left-1 h-14.25 flex items-center pl-3 z-100 app-drag">
-          <WindowControls />
-        </div>
-      )}
-
-      {/* Windows 11 Native Acrylic Titlebar */}
-      {platform === 'win32' && !appConfig?.useWindowFrame && (
-        <header className="titlebar shrink-0 app-drag relative z-50">
+      {/* Native Custom Titlebar (Windows / macOS / Linux when frame disabled) */}
+      {!appConfig?.useWindowFrame && (
+        <header
+          className={`titlebar shrink-0 app-drag relative z-50${platform === 'darwin' ? ' titlebar-mac' : ''}`}
+        >
+          {platform === 'darwin' && (
+            <div className="flex items-center pl-3.5 pr-2 app-nodrag">
+              <WindowControls />
+            </div>
+          )}
           <div className="titlebar-brand">
             <div className="uzurnet-icon flex items-center justify-center">
               <UzurNetLogo className="size-4.5" />
@@ -322,12 +334,16 @@ const App: React.FC = () => {
             </div>
             <div className="status-pill">
               <span className="live-dot" />
-              <span>{appConfig?.mainSwitchMode === 'tun' ? 'Режим TUN активен' : 'Режим прокси активен'}</span>
+              <span>
+                {appConfig?.mainSwitchMode === 'tun' ? 'Режим TUN активен' : 'Режим прокси активен'}
+              </span>
             </div>
           </div>
-          <div className="window-controls app-nodrag">
-            <WindowControls />
-          </div>
+          {platform !== 'darwin' && (
+            <div className="window-controls app-nodrag">
+              <WindowControls />
+            </div>
+          )}
         </header>
       )}
 

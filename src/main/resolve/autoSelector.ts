@@ -3,20 +3,70 @@ import fs from 'fs'
 import path from 'path'
 import { dataDir } from '../utils/dirs'
 import { getAppConfig } from '../config/app'
+import { getProfileConfig, getProfileStr } from '../config/profile'
 import {
   mihomoGroups,
+  mihomoProxies,
+  mihomoProxyProviders,
   mihomoProxyDelay,
   mihomoChangeProxy,
   mihomoCloseAllConnections
 } from '../core/mihomoApi'
+import { getRuntimeConfig } from '../core/factory'
 import { getCoreState } from '../core/status'
+import { parseYaml } from '../utils/yaml'
 import { mainWindow } from '..'
 
 // Timers
 let autoSelectTimer: NodeJS.Timeout | null = null
 let watchdogTimer: NodeJS.Timeout | null = null
 
-const SPECIAL_PROXIES = new Set(['DIRECT', 'REJECT', 'GLOBAL', 'COMPATIBLE', 'PASS'])
+const SPECIAL_PROXIES = new Set([
+  'DIRECT',
+  'REJECT',
+  'REJECT-DROP',
+  'REJECTDROP',
+  'GLOBAL',
+  'COMPATIBLE',
+  'PASS',
+  'DNS'
+])
+
+const GROUP_PROXY_TYPES = new Set(['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay'])
+
+// Tracks manual user selections per Selector group (groupName -> proxyName)
+// so periodic background auto-select never overrides an excluded server chosen manually by the user.
+const manuallySelectedProxies = new Map<string, string>()
+
+export function markManualProxySelection(group: string, proxy: string): void {
+  if (group && proxy) {
+    manuallySelectedProxies.set(group, proxy)
+  }
+}
+
+export function clearManualProxySelection(group?: string): void {
+  if (group) {
+    manuallySelectedProxies.delete(group)
+  } else {
+    manuallySelectedProxies.clear()
+  }
+}
+
+export function clearManualProxySelectionForServers(servers: string[]): void {
+  if (!servers || servers.length === 0) return
+  const normalizedTargets = new Set(
+    servers
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .map((s) => s.trim().normalize('NFC'))
+  )
+  if (normalizedTargets.size === 0) return
+
+  for (const [group, proxy] of manuallySelectedProxies.entries()) {
+    if (normalizedTargets.has(proxy.trim().normalize('NFC'))) {
+      manuallySelectedProxies.delete(group)
+    }
+  }
+}
 
 // --- 1. Server Quality & Reliability Store (In-Memory) ---
 export interface ServerMetric {
@@ -232,6 +282,233 @@ export function createExcludeMatcher(patternStr?: string): (name: string) => boo
   return (name: string) => regexes.some((re) => re.test(name))
 }
 
+export function createServerExclusionChecker(
+  patternStr?: string,
+  excludedServers?: string[]
+): (name: string) => boolean {
+  const patternMatcher = createExcludeMatcher(patternStr)
+  const exactSet = new Set<string>()
+  const normalizedSet = new Set<string>()
+
+  if (Array.isArray(excludedServers)) {
+    for (const item of excludedServers) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim()
+        if (trimmed) {
+          exactSet.add(trimmed)
+          normalizedSet.add(trimmed.normalize('NFC'))
+        }
+      }
+    }
+  }
+
+  if (exactSet.size === 0) {
+    return patternMatcher
+  }
+
+  return (name: string) => {
+    if (!name) return false
+    const trimmed = name.trim()
+    if (exactSet.has(trimmed) || normalizedSet.has(trimmed.normalize('NFC'))) {
+      return true
+    }
+    return patternMatcher(name)
+  }
+}
+
+function isSubgroupOrSpecialProxy(
+  proxy: ControllerProxiesDetail | ControllerGroupDetail
+): boolean {
+  if (!proxy || !proxy.name) return true
+  if (SPECIAL_PROXIES.has(proxy.name.toUpperCase())) return true
+  if ('all' in proxy) return true
+  if (proxy.type && GROUP_PROXY_TYPES.has(proxy.type)) return true
+  return false
+}
+
+function extractGroupCandidates(
+  all: (ControllerProxiesDetail | ControllerGroupDetail)[]
+): (ControllerProxiesDetail | ControllerGroupDetail)[] {
+  const nonSpecial = all.filter(
+    (proxy) => proxy && proxy.name && !SPECIAL_PROXIES.has(proxy.name.toUpperCase())
+  )
+  // Prefer concrete leaf proxy servers over nested URLTest/Fallback/LoadBalance sub-groups
+  // so Mihomo internal groups cannot route around user-configured server exclusions.
+  const leafServers = nonSpecial.filter((proxy) => !isSubgroupOrSpecialProxy(proxy))
+  return leafServers.length > 0 ? leafServers : nonSpecial
+}
+
+export async function getSelectableProxyNodes(): Promise<SelectableProxyNode[]> {
+  if (!metricsLoaded) {
+    loadServerMetricsFromDisk()
+  }
+
+  const nodeMap = new Map<
+    string,
+    {
+      name: string
+      type: string
+      groups: Set<string>
+      delay?: number
+      serverDescription?: string
+    }
+  >()
+
+  if (getCoreState().status === 'running') {
+    try {
+      const [proxiesRes, providersRes, runtime] = await Promise.all([
+        mihomoProxies(),
+        mihomoProxyProviders().catch(() => ({ providers: {} as Record<string, ControllerProxyProviderDetail> })),
+        getRuntimeConfig().catch(() => null)
+      ])
+
+      const serverDescMap = new Map<string, string>()
+      if (Array.isArray(runtime?.proxies)) {
+        for (const p of runtime.proxies as { name?: string; serverDescription?: string }[]) {
+          if (p?.name && p.serverDescription) {
+            serverDescMap.set(p.name, p.serverDescription)
+          }
+        }
+      }
+
+      const registerNode = (proxy: ControllerProxiesDetail): void => {
+        if (!proxy || !proxy.name) return
+        if (SPECIAL_PROXIES.has(proxy.name.toUpperCase())) return
+        if ('all' in proxy) return
+        if (proxy.type && GROUP_PROXY_TYPES.has(proxy.type)) return
+        if (SPECIAL_PROXIES.has(String(proxy.type || '').toUpperCase())) return
+
+        const existing = nodeMap.get(proxy.name)
+        if (existing) return
+
+        const histDelay =
+          Array.isArray(proxy.history) && proxy.history.length > 0
+            ? proxy.history[proxy.history.length - 1].delay
+            : undefined
+        const metricDelay = serverMetricsMap.get(proxy.name)?.lastDelay
+        const effectiveDelay = histDelay !== undefined ? histDelay : metricDelay
+
+        nodeMap.set(proxy.name, {
+          name: proxy.name,
+          type: proxy.type || 'Proxy',
+          groups: new Set<string>(),
+          delay: effectiveDelay,
+          serverDescription: proxy.serverDescription || serverDescMap.get(proxy.name)
+        })
+      }
+
+      // Preserve order declared in runtime proxies first
+      if (Array.isArray(runtime?.proxies)) {
+        for (const rawProxy of runtime.proxies as { name?: string }[]) {
+          if (rawProxy?.name && proxiesRes?.proxies?.[rawProxy.name]) {
+            const detail = proxiesRes.proxies[rawProxy.name]
+            if (!('all' in detail)) {
+              registerNode(detail)
+            }
+          }
+        }
+      }
+
+      for (const detail of Object.values(proxiesRes?.proxies || {})) {
+        if (detail && !('all' in detail)) {
+          registerNode(detail)
+        }
+      }
+
+      for (const provider of Object.values(providersRes?.providers || {})) {
+        for (const proxy of provider?.proxies || []) {
+          registerNode(proxy)
+        }
+      }
+
+      // Attach Selector group memberships
+      for (const detail of Object.values(proxiesRes?.proxies || {})) {
+        if (
+          detail &&
+          'all' in detail &&
+          detail.type === 'Selector' &&
+          !detail.hidden &&
+          detail.name !== 'GLOBAL'
+        ) {
+          for (const memberName of detail.all || []) {
+            const node = nodeMap.get(memberName)
+            if (node) {
+              node.groups.add(detail.name)
+            }
+          }
+        }
+      }
+
+      if (nodeMap.size > 0) {
+        return Array.from(nodeMap.values()).map((n) => ({
+          name: n.name,
+          type: n.type,
+          groups: Array.from(n.groups),
+          delay: n.delay,
+          serverDescription: n.serverDescription
+        }))
+      }
+    } catch {
+      // Fall through to profile file parsing on disk
+    }
+  }
+
+  // Fallback when core is stopped or unreachable: parse active profile YAML from disk
+  try {
+    const { current } = await getProfileConfig()
+    const rawProfile = await getProfileStr(current)
+    const parsed = parseYaml<Partial<MihomoConfig>>(rawProfile) || {}
+
+    if (Array.isArray(parsed.proxies)) {
+      for (const raw of parsed.proxies as {
+        name?: string
+        type?: string
+        serverDescription?: string
+      }[]) {
+        if (!raw || !raw.name) continue
+        if (SPECIAL_PROXIES.has(raw.name.toUpperCase())) continue
+        if (nodeMap.has(raw.name)) continue
+
+        nodeMap.set(raw.name, {
+          name: raw.name,
+          type: raw.type ? String(raw.type).toUpperCase() : 'PROXY',
+          groups: new Set<string>(),
+          delay: serverMetricsMap.get(raw.name)?.lastDelay,
+          serverDescription: raw.serverDescription
+        })
+      }
+    }
+
+    if (Array.isArray(parsed['proxy-groups'])) {
+      for (const group of parsed['proxy-groups'] as {
+        name?: string
+        type?: string
+        proxies?: string[]
+        hidden?: boolean
+      }[]) {
+        if (!group || !group.name || group.name === 'GLOBAL' || group.hidden) continue
+        if (group.type && group.type.toLowerCase() !== 'select') continue
+        for (const memberName of group.proxies || []) {
+          const node = nodeMap.get(memberName)
+          if (node) {
+            node.groups.add(group.name)
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return Array.from(nodeMap.values()).map((n) => ({
+    name: n.name,
+    type: n.type,
+    groups: Array.from(n.groups),
+    delay: n.delay,
+    serverDescription: n.serverDescription
+  }))
+}
+
 interface AutoSelectGroupResult {
   group: string
   switched: boolean
@@ -240,6 +517,13 @@ interface AutoSelectGroupResult {
   delay: number
   testedCount: number
   excludedCount: number
+  reason?:
+    | 'switched'
+    | 'optimal'
+    | 'hysteresis'
+    | 'manual_excluded_keep'
+    | 'all_excluded'
+    | 'all_dead'
 }
 
 export interface AutoSelectResult {
@@ -281,12 +565,16 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
   const {
     autoSelectTolerance = 30,
     autoSelectExcludePatterns = '',
+    autoSelectExcludedServers = [],
     autoCloseConnection = true,
     delayTestConcurrency = 25,
     autoSelectNotify = true
   } = config
 
-  const isExcluded = createExcludeMatcher(autoSelectExcludePatterns)
+  const isExcluded = createServerExclusionChecker(
+    autoSelectExcludePatterns,
+    autoSelectExcludedServers
+  )
   const groups = await mihomoGroups()
 
   const selectorGroups = groups.filter((g) => g.type === 'Selector' && g.all && g.all.length > 0)
@@ -297,16 +585,49 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
   const finalResults: AutoSelectGroupResult[] = []
 
   for (const group of selectorGroups) {
-    const rawCandidates = group.all.filter((proxy) => {
-      if (!proxy || !proxy.name) return false
-      if (SPECIAL_PROXIES.has(proxy.name.toUpperCase())) return false
-      return true
-    })
+    const currentName = group.now
+    const rawCandidates = extractGroupCandidates(group.all)
 
     const excludedCount = rawCandidates.filter((p) => isExcluded(p.name)).length
+
+    // Respect user's manual selection of an excluded server during background checks
+    if (
+      !manual &&
+      currentName &&
+      isExcluded(currentName) &&
+      manuallySelectedProxies.get(group.name) === currentName
+    ) {
+      finalResults.push({
+        group: group.name,
+        switched: false,
+        previous: currentName,
+        current: currentName,
+        delay: -1,
+        testedCount: 0,
+        excludedCount,
+        reason: 'manual_excluded_keep'
+      })
+      continue
+    }
+
     const candidates = rawCandidates.filter((p) => !isExcluded(p.name))
 
     if (candidates.length === 0) {
+      if (rawCandidates.length > 0) {
+        console.warn(
+          `[AutoSelector] Group "${group.name}": all ${rawCandidates.length} candidates are excluded, skipping switch.`
+        )
+        finalResults.push({
+          group: group.name,
+          switched: false,
+          previous: currentName,
+          current: currentName,
+          delay: -1,
+          testedCount: 0,
+          excludedCount,
+          reason: 'all_excluded'
+        })
+      }
       continue
     }
 
@@ -325,11 +646,22 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
     })
 
     // Send updated metrics to UI
-    mainWindow?.webContents.send('serverMetricsUpdated', getServerMetrics())
+    const currentMetrics = await getServerMetrics()
+    mainWindow?.webContents.send('serverMetricsUpdated', currentMetrics)
 
     const working = delays.filter((d) => d && d.delay > 0)
 
     if (working.length === 0) {
+      finalResults.push({
+        group: group.name,
+        switched: false,
+        previous: currentName,
+        current: currentName,
+        delay: 0,
+        testedCount: candidates.length,
+        excludedCount,
+        reason: 'all_dead'
+      })
       continue
     }
 
@@ -352,17 +684,19 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
     scored.sort((a, b) => a.effectiveScore - b.effectiveScore)
     const best = scored[0]
 
-    const currentName = group.now
     const currentProxyResult = scored.find((p) => p.name === currentName)
 
     let shouldSwitch = false
 
     if (!currentProxyResult || currentProxyResult.delay === 0) {
-      // CURRENT NODE IS DEAD OR EXCLUDED! Immediate emergency switch!
+      // CURRENT NODE IS DEAD OR NEWLY EXCLUDED! Immediate switch!
       shouldSwitch = true
     } else {
       // Current node is alive. Evaluate dynamic tolerance & 2-round stability
-      const dynamicTolerance = Math.max(autoSelectTolerance, Math.round(currentProxyResult.ema * 0.25))
+      const dynamicTolerance = Math.max(
+        autoSelectTolerance,
+        Math.round(currentProxyResult.ema * 0.25)
+      )
 
       if (currentProxyResult.effectiveScore > best.effectiveScore + dynamicTolerance) {
         if (best.metric) {
@@ -381,6 +715,7 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
 
     if (shouldSwitch && best.name !== currentName) {
       await mihomoChangeProxy(group.name, best.name)
+      manuallySelectedProxies.delete(group.name)
       // Reset win counter after successful switch
       if (best.metric) best.metric.consecutiveWins = 0
 
@@ -396,7 +731,8 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
         current: best.name,
         delay: best.delay,
         testedCount: candidates.length,
-        excludedCount
+        excludedCount,
+        reason: 'switched'
       })
     } else {
       finalResults.push({
@@ -406,7 +742,8 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
         current: currentName,
         delay: currentProxyResult ? currentProxyResult.delay : best.delay,
         testedCount: candidates.length,
-        excludedCount
+        excludedCount,
+        reason: best.name === currentName ? 'optimal' : 'hysteresis'
       })
     }
   }
@@ -424,6 +761,41 @@ export async function runAutoSelect(manual = false): Promise<AutoSelectResult> {
   return { success: true, results: finalResults }
 }
 
+export async function handleAutoSelectExclusionsChanged(
+  newlyExcludedServers: string[] = []
+): Promise<void> {
+  clearManualProxySelectionForServers(newlyExcludedServers)
+
+  if (getCoreState().status !== 'running') return
+
+  const config = await getAppConfig()
+  if (!config.autoSelectLowestDelay) return
+
+  const isExcluded = createServerExclusionChecker(
+    config.autoSelectExcludePatterns,
+    config.autoSelectExcludedServers
+  )
+
+  try {
+    const groups = await mihomoGroups()
+    const selectorGroups = groups.filter((g) => g.type === 'Selector' && g.now)
+
+    const needsImmediateSwitch = selectorGroups.some((group) => {
+      const currentName = group.now
+      if (!currentName || SPECIAL_PROXIES.has(currentName.toUpperCase())) return false
+      if (!isExcluded(currentName)) return false
+      // Keep only if user explicitly selected an already-excluded server manually
+      return manuallySelectedProxies.get(group.name) !== currentName
+    })
+
+    if (needsImmediateSwitch) {
+      await runAutoSelect(false)
+    }
+  } catch {
+    // ignore
+  }
+}
+
 // --- 3. Emergency Watchdog (Monitors ONLY active server every 4 seconds) ---
 let isWatchdogChecking = false
 
@@ -432,7 +804,14 @@ async function runWatchdogCheck(): Promise<void> {
   isWatchdogChecking = true
 
   try {
-    const groups = await mihomoGroups().catch(() => [])
+    const [config, groups] = await Promise.all([
+      getAppConfig(),
+      mihomoGroups().catch(() => [] as ControllerMixedGroup[])
+    ])
+    const isExcluded = createServerExclusionChecker(
+      config.autoSelectExcludePatterns,
+      config.autoSelectExcludedServers
+    )
     const selectorGroups = groups.filter((g) => g.type === 'Selector' && g.now)
 
     for (const group of selectorGroups) {
@@ -474,10 +853,11 @@ async function runWatchdogCheck(): Promise<void> {
             continue
           }
 
-          // Active server died! Switch immediately to top reliable candidate
+          // Active server died! Switch immediately to top reliable non-excluded candidate
           updateServerSample(activeName, 0)
-          const allCandidates = (group.all || []).filter(
-            (p) => p && p.name && p.name !== activeName && !SPECIAL_PROXIES.has(p.name.toUpperCase())
+          const baseCandidates = extractGroupCandidates(group.all || [])
+          const allCandidates = baseCandidates.filter(
+            (p) => p.name !== activeName && !isExcluded(p.name)
           )
 
           // Pick candidate with best reliability score
@@ -493,8 +873,11 @@ async function runWatchdogCheck(): Promise<void> {
 
           const emergencyNode = ranked[0]
           if (emergencyNode) {
-            console.log(`[Watchdog] Active server ${activeName} dead. Emergency switch to ${emergencyNode.name}`)
+            console.log(
+              `[Watchdog] Active server ${activeName} dead. Emergency switch to ${emergencyNode.name}`
+            )
             await mihomoChangeProxy(group.name, emergencyNode.name)
+            manuallySelectedProxies.delete(group.name)
             // Immediately terminate all lingering dead sockets!
             await mihomoCloseAllConnections(group.name).catch(() => {})
 
@@ -504,11 +887,15 @@ async function runWatchdogCheck(): Promise<void> {
               deadServer: activeName,
               newServer: emergencyNode.name
             })
+          } else {
+            console.warn(
+              `[Watchdog] Active server ${activeName} dead in "${group.name}", but all other candidates are excluded.`
+            )
           }
         }
       }
     }
-  } catch (err) {
+  } catch {
     // ignore
   } finally {
     isWatchdogChecking = false

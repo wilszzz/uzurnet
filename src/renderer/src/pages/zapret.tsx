@@ -10,11 +10,18 @@ import {
   Layers,
   FileCode,
   AlertTriangle,
-  Sparkles
+  Sparkles,
+  ExternalLink
 } from 'lucide-react'
+import { SiTelegram } from 'react-icons/si'
 import { Button } from '@renderer/components/ui/button'
 import { Badge } from '@renderer/components/ui/badge'
 import { Progress } from '@renderer/components/ui/progress'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger
+} from '@renderer/components/ui/tooltip'
 import {
   Select,
   SelectContent,
@@ -24,6 +31,7 @@ import {
 } from '@renderer/components/ui/select'
 import { ServiceCheckerCard } from '@renderer/components/home/service-checker-card'
 import { cn } from '@renderer/lib/utils'
+import { platform } from '@renderer/utils/init'
 import {
   getZapretStatus,
   checkZapretRelease,
@@ -34,9 +42,17 @@ import {
   removeZapretHosts,
   autoSelectZapretStrategy,
   saveZapretStrategy,
+  getTgWsProxyStatus,
+  startTgWsProxy,
+  stopTgWsProxy,
+  openTgWsProxyLink,
   ZapretStatus,
   ZapretReleaseInfo
 } from '@renderer/utils/ipc'
+
+const isMac = platform === 'darwin'
+const dpiName = isMac ? 'SpoofDPI' : 'Zapret'
+const defaultStrategy = isMac ? 'general-sni-doh' : 'general.bat'
 
 const ZapretPage: React.FC = () => {
   const [status, setStatus] = useState<ZapretStatus | null>(null)
@@ -45,13 +61,24 @@ const ZapretPage: React.FC = () => {
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null)
   const [downloadStatusText, setDownloadStatusText] = useState<string>('')
   const [selectedStrategy, setSelectedStrategy] = useState<string>(() => {
-    return localStorage.getItem('uzurnet_selected_strategy') || 'general.bat'
+    return localStorage.getItem('uzurnet_selected_strategy') || defaultStrategy
   })
   const [releaseInfo, setReleaseInfo] = useState<ZapretReleaseInfo | null>(null)
   const [checkingRelease, setCheckingRelease] = useState<boolean>(false)
   const [hostsLoading, setHostsLoading] = useState<boolean>(false)
   const [autoSelecting, setAutoSelecting] = useState<boolean>(false)
   const [autoSelectProgressText, setAutoSelectProgressText] = useState<string>('')
+  const [tgStatus, setTgStatus] = useState<TgWsProxyStatus | null>(null)
+  const [tgOperating, setTgOperating] = useState<boolean>(false)
+
+  const refreshTgStatus = useCallback(async () => {
+    try {
+      const s = await getTgWsProxyStatus()
+      setTgStatus(s)
+    } catch (e) {
+      console.error('Failed to get tg-ws-proxy status:', e)
+    }
+  }, [])
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -75,6 +102,7 @@ const ZapretPage: React.FC = () => {
 
   useEffect(() => {
     refreshStatus()
+    refreshTgStatus()
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const cleanup = (window.electron.ipcRenderer as any).on(
@@ -114,12 +142,61 @@ const ZapretPage: React.FC = () => {
       }
     )
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const cleanupTgStatus = (window.electron.ipcRenderer as any).on(
+      'tg-ws-proxy-status-change',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (_: any, data: any) => {
+        if (data && typeof data === 'object' && 'installed' in data) {
+          setTgStatus(data as TgWsProxyStatus)
+        } else if (data && typeof data === 'object') {
+          setTgStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  downloading: Boolean(data.downloading),
+                  updating: Boolean(data.updating),
+                  progress: typeof data.progress === 'number' ? data.progress : prev.progress
+                }
+              : {
+                  installed: false,
+                  running: false,
+                  downloading: Boolean(data.downloading),
+                  updating: Boolean(data.updating),
+                  progress: typeof data.progress === 'number' ? data.progress : 0,
+                  version: null,
+                  host: '127.0.0.1',
+                  port: 1443,
+                  proxyUrl: null,
+                  autoUpdate: true
+                }
+          )
+        } else {
+          refreshTgStatus()
+        }
+      }
+    )
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const cleanupTgUpdated = (window.electron.ipcRenderer as any).on(
+      'tg-ws-proxy-updated',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (_: any, data: any) => {
+        if (data?.version) {
+          toast.success(`TG WS Proxy автоматически обновлён до v${data.version}`)
+        }
+        refreshTgStatus()
+      }
+    )
+
     return () => {
       if (cleanup && typeof cleanup === 'function') cleanup()
       if (cleanupProgress && typeof cleanupProgress === 'function') cleanupProgress()
       if (cleanupComplete && typeof cleanupComplete === 'function') cleanupComplete()
+      if (cleanupTgStatus && typeof cleanupTgStatus === 'function') cleanupTgStatus()
+      if (cleanupTgUpdated && typeof cleanupTgUpdated === 'function') cleanupTgUpdated()
     }
-  }, [refreshStatus])
+  }, [refreshStatus, refreshTgStatus])
 
   const handleCheckRelease = async (): Promise<void> => {
     setCheckingRelease(true)
@@ -127,7 +204,7 @@ const ZapretPage: React.FC = () => {
       const rel = await checkZapretRelease()
       setReleaseInfo(rel)
       if (rel.hasUpdate) {
-        toast.info(`Найдена новая версия Zapret: ${rel.version}`)
+        toast.info(`Найдена новая версия ${dpiName}: ${rel.version}`)
       } else {
         toast.success(`У вас установлена актуальная версия (${rel.version})`)
       }
@@ -144,11 +221,11 @@ const ZapretPage: React.FC = () => {
     setDownloadStatusText('Подключение к GitHub...')
     try {
       const res = await downloadAndInstallZapret()
-      toast.success(`Zapret успешно установлен (v${res.version})!`)
+      toast.success(`${dpiName} успешно установлен (v${res.version})!`)
       await refreshStatus()
       setReleaseInfo(null)
     } catch (e) {
-      toast.error(`Ошибка при установке Zapret: ${e instanceof Error ? e.message : String(e)}`)
+      toast.error(`Ошибка при установке ${dpiName}: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setOperating(false)
       setDownloadProgress(null)
@@ -158,26 +235,33 @@ const ZapretPage: React.FC = () => {
 
   const handleToggleRunning = async (): Promise<void> => {
     if (!status?.installed) {
-      toast.error('Сначала скачайте Zapret!')
+      toast.error(`Сначала скачайте ${dpiName}!`)
       return
     }
 
     setOperating(true)
     try {
       if (status.running) {
-        toast.loading('Остановка Zapret...', { id: 'zapret-stop' })
+        toast.loading(`Остановка ${dpiName}...`, { id: 'zapret-stop' })
         await stopZapret()
         toast.dismiss('zapret-stop')
-        toast.success('Zapret успешно остановлен')
+        toast.success(`${dpiName} успешно остановлен`)
       } else {
-        const strat = selectedStrategy || (status.strategies[0] ?? 'general.bat')
-        toast.loading('Запуск Zapret и отключение VPN...', { id: 'zapret-run' })
+        const strat =
+          (selectedStrategy && status.strategies.includes(selectedStrategy)
+            ? selectedStrategy
+            : null) || (status.strategies[0] ?? defaultStrategy)
+        toast.loading(`Запуск ${dpiName} и отключение VPN...`, { id: 'zapret-run' })
         const res = await startZapret(strat)
         toast.dismiss('zapret-run')
         if (res.success) {
-          toast.success(`Zapret запущен с выбранной стратегией: ${strat}`)
+          toast.success(`${dpiName} запущен с выбранной стратегией: ${strat}`)
         } else {
-          toast.warning('Запрос на запуск отправлен. Проверьте права администратора.')
+          toast.warning(
+            isMac
+              ? 'Не удалось запустить SpoofDPI.'
+              : 'Запрос на запуск отправлен. Проверьте права администратора.'
+          )
         }
       }
       await refreshStatus()
@@ -192,7 +276,7 @@ const ZapretPage: React.FC = () => {
 
   const handleAutoSelect = async (): Promise<void> => {
     if (!status?.installed) {
-      toast.error('Сначала скачайте Zapret!')
+      toast.error(`Сначала скачайте ${dpiName}!`)
       return
     }
 
@@ -225,7 +309,7 @@ const ZapretPage: React.FC = () => {
     localStorage.setItem('uzurnet_selected_strategy', val)
     saveZapretStrategy(val).catch(() => {})
 
-    // Если Zapret включен — сразу перезапускаем его с новой стратегией
+    // Если DPI bypass включен — сразу перезапускаем его с новой стратегией
     if (status?.running) {
       setOperating(true)
       toast.loading(`Переключение на «${val}»...`, { id: 'zapret-switch' })
@@ -233,7 +317,7 @@ const ZapretPage: React.FC = () => {
         const res = await startZapret(val)
         toast.dismiss('zapret-switch')
         if (res.success) {
-          toast.success(`Zapret переключен на: ${val}`)
+          toast.success(`${dpiName} переключен на: ${val}`)
         } else {
           toast.error('Не удалось переключить стратегию')
         }
@@ -264,7 +348,7 @@ const ZapretPage: React.FC = () => {
     setHostsLoading(true)
     try {
       await removeZapretHosts()
-      toast.info('Записи Zapret удалены из hosts файла')
+      toast.info(`Записи ${dpiName} удалены из hosts файла`)
       await refreshStatus()
     } catch (e) {
       toast.error(`Ошибка удаления hosts: ${e instanceof Error ? e.message : String(e)}`)
@@ -273,18 +357,81 @@ const ZapretPage: React.FC = () => {
     }
   }
 
+  const handleToggleTgProxy = async (): Promise<void> => {
+    setTgOperating(true)
+    const wasInstalled = Boolean(tgStatus?.installed)
+    try {
+      if (tgStatus?.running) {
+        toast.loading('Остановка TG WS Proxy...', { id: 'tg-proxy-op' })
+        await stopTgWsProxy()
+        toast.dismiss('tg-proxy-op')
+        toast.success('TG WS Proxy остановлен')
+      } else {
+        toast.loading(
+          wasInstalled ? 'Запуск TG WS Proxy...' : 'Скачивание и запуск TG WS Proxy...',
+          { id: 'tg-proxy-op' }
+        )
+        const res = await startTgWsProxy()
+        toast.dismiss('tg-proxy-op')
+        if (res.success) {
+          const verTag =
+            res.status.version && res.status.version !== 'installed'
+              ? ` v${res.status.version}`
+              : ''
+          toast.success(
+            wasInstalled
+              ? `TG WS Proxy${verTag} запущен (${res.status.host}:${res.status.port})`
+              : `TG WS Proxy${verTag} установлен и запущен! Подтвердите прокси в Telegram.`
+          )
+        } else {
+          toast.error('Не удалось запустить TG WS Proxy')
+        }
+      }
+      await refreshTgStatus()
+    } catch (e) {
+      toast.dismiss('tg-proxy-op')
+      toast.error(`Ошибка TG Proxy: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setTgOperating(false)
+    }
+  }
+
+  const handleOpenTgLink = async (): Promise<void> => {
+    try {
+      await openTgWsProxyLink()
+      toast.success('Ссылка tg://proxy открыта в Telegram и скопирована в буфер обмена')
+    } catch (e) {
+      toast.error(`Не удалось открыть ссылку: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+
+  const tgBusy = Boolean(tgStatus?.downloading || tgStatus?.updating)
+  const tgProgressSuffix =
+    typeof tgStatus?.progress === 'number' ? ` ${tgStatus.progress}%` : '...'
+  const tgVersionLabel =
+    tgStatus?.version && tgStatus.version !== 'installed' ? `v${tgStatus.version}` : null
+  const tgTooltipText = tgBusy
+    ? tgStatus?.updating
+      ? `Автообновление TG WS Proxy (${tgStatus.progress ?? 0}%)...`
+      : `Скачивание TG WS Proxy с GitHub (${tgStatus?.progress ?? 0}%)...`
+    : tgStatus?.installed
+      ? `TG WS Proxy ${tgVersionLabel || ''} • MTProto ${tgStatus.host}:${tgStatus.port} • Автообновление ${tgStatus.autoUpdate ? 'вкл.' : 'выкл.'}`
+      : 'Локальный MTProto WebSocket-прокси для ускорения Telegram Desktop (Flowseal/tg-ws-proxy). Скачается и запустится в 1 клик • Автообновление включено'
+
   return (
     <div className="page-tab-content active-page w-full max-w-5xl mx-auto flex flex-col gap-6 select-none pb-8">
       {/* Hero Header */}
       <div className="relative shrink-0 overflow-hidden rounded-2xl border border-border/80 dark:border-white/10 bg-gradient-to-br from-card/90 via-card/60 to-emerald-500/10 dark:to-emerald-950/20 p-6 backdrop-blur-xl shadow-lg">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="p-3.5 rounded-xl bg-gradient-to-tr from-emerald-500/20 to-teal-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 shadow-inner">
               <Zap className="w-8 h-8 animate-pulse" />
             </div>
             <div>
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-bold tracking-tight text-foreground">Zapret DPI Bypass</h1>
+              <div className="flex items-center gap-3 flex-wrap">
+                <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                  {isMac ? 'SpoofDPI' : 'Zapret DPI Bypass'}
+                </h1>
                 {status?.running ? (
                   <Badge className="bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 flex items-center gap-1.5 px-2.5 py-0.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-ping" />
@@ -301,12 +448,77 @@ const ZapretPage: React.FC = () => {
                 )}
               </div>
               <p className="text-sm text-muted-foreground mt-1">
-                Автономный обход DPI для YouTube и Discord без внешних VPN-серверов (на базе Flowseal)
+                {isMac
+                  ? 'Локальный DPI-прокси SpoofDPI для macOS (без VPN и без root-прав)'
+                  : 'Автономный обход DPI для YouTube и Discord без внешних VPN-серверов (на базе Flowseal)'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:justify-end">
+            {/* TG WS Proxy Standalone Button */}
+            <div className="inline-flex items-center gap-1.5 w-full sm:w-auto">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex flex-1 sm:flex-none">
+                    <Button
+                      size="lg"
+                      variant={tgStatus?.running ? 'default' : 'outline'}
+                      disabled={tgOperating || tgBusy}
+                      onClick={handleToggleTgProxy}
+                      className={cn(
+                        'font-medium w-full sm:w-auto transition-all',
+                        tgStatus?.running
+                          ? 'bg-gradient-to-r from-sky-600 to-blue-600 hover:from-rose-600 hover:to-rose-700 text-white border-sky-500/40 shadow-md shadow-sky-950/30'
+                          : 'border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 shadow-xs'
+                      )}
+                    >
+                      {tgBusy ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 mr-1.5 animate-spin text-sky-500 dark:text-sky-300" />
+                          <span>
+                            {tgStatus?.updating
+                              ? `Обновление TG${tgProgressSuffix}`
+                              : `Загрузка TG${tgProgressSuffix}`}
+                          </span>
+                        </>
+                      ) : tgStatus?.running ? (
+                        <>
+                          <SiTelegram className="w-4 h-4 mr-1.5" />
+                          <span>TG Proxy активен</span>
+                          <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse ml-1" />
+                        </>
+                      ) : (
+                        <>
+                          <SiTelegram className="w-4 h-4 mr-1.5 text-sky-500 dark:text-sky-400" />
+                          <span>{tgStatus?.installed ? 'Запустить TG Proxy' : 'TG Proxy'}</span>
+                        </>
+                      )}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{tgTooltipText}</TooltipContent>
+              </Tooltip>
+
+              {tgStatus?.running && !tgBusy && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      size="icon-lg"
+                      variant="outline"
+                      onClick={handleOpenTgLink}
+                      className="border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 shrink-0 shadow-xs"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    Подключить в Telegram Desktop ({tgStatus.host}:{tgStatus.port}) и скопировать ссылку
+                  </TooltipContent>
+                </Tooltip>
+              )}
+            </div>
+
             {status?.installed ? (
               <Button
                 size="lg"
@@ -321,12 +533,12 @@ const ZapretPage: React.FC = () => {
                 {status.running ? (
                   <>
                     <Square className="w-4 h-4 mr-2 fill-current" />
-                    Остановить Zapret
+                    Остановить {dpiName}
                   </>
                 ) : (
                   <>
                     <Play className="w-4 h-4 mr-2 fill-current" />
-                    Запустить Zapret
+                    Запустить {dpiName}
                   </>
                 )}
               </Button>
@@ -338,7 +550,7 @@ const ZapretPage: React.FC = () => {
                 className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium shadow-md shadow-emerald-950/30 w-full sm:w-auto"
               >
                 <Download className="w-4 h-4 mr-2" />
-                Скачать Zapret
+                Скачать {dpiName}
               </Button>
             )}
           </div>
@@ -347,8 +559,10 @@ const ZapretPage: React.FC = () => {
         <div className="mt-4 pt-4 border-t border-border/40 dark:border-white/5 flex items-center gap-2 text-xs text-muted-foreground">
           <AlertTriangle className="w-4 h-4 text-amber-500 dark:text-amber-400/80 shrink-0" />
           <span>
-            <b>Взаимное исключение:</b> при запуске Zapret основной VPN (Mihomo) автоматически
-            отключается во избежание конфликтов драйвера WinDivert.
+            <b>Взаимное исключение:</b>{' '}
+            {isMac
+              ? 'при запуске SpoofDPI основной VPN (Mihomo) автоматически отключается во избежание конфликта системного прокси macOS.'
+              : 'при запуске Zapret основной VPN (Mihomo) автоматически отключается во избежание конфликтов драйвера WinDivert.'}
           </span>
         </div>
       </div>
@@ -374,10 +588,27 @@ const ZapretPage: React.FC = () => {
               <h2 className="text-base font-semibold text-foreground">Стратегия обхода DPI</h2>
             </div>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Выберите стратегию под вашего интернет-провайдера. По умолчанию рекомендуется{' '}
-              <code className="text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 dark:bg-emerald-950/40 px-1 py-0.5 rounded font-mono">general.bat</code>.
-              Если видео зависают или Discord не подключается к голосовым каналам, переключитесь на ALT,
-              ALT2 или FAKE TLS.
+              {isMac ? (
+                <>
+                  Выберите стратегию SpoofDPI под вашего провайдера. По умолчанию рекомендуется{' '}
+                  <code className="text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 dark:bg-emerald-950/40 px-1 py-0.5 rounded font-mono">
+                    general-sni-doh
+                  </code>
+                  . Если видео зависают или Discord не открывается, попробуйте{' '}
+                  <code className="font-mono">chunk-1-doh</code>,{' '}
+                  <code className="font-mono">disorder-sni-doh</code> или{' '}
+                  <code className="font-mono">stutter-sni-doh</code>.
+                </>
+              ) : (
+                <>
+                  Выберите стратегию под вашего интернет-провайдера. По умолчанию рекомендуется{' '}
+                  <code className="text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 dark:bg-emerald-950/40 px-1 py-0.5 rounded font-mono">
+                    general.bat
+                  </code>
+                  . Если видео зависают или Discord не подключается к голосовым каналам,
+                  переключитесь на ALT, ALT2 или FAKE TLS.
+                </>
+              )}
             </p>
 
             {status?.installed && status.strategies.length > 0 ? (
@@ -394,7 +625,7 @@ const ZapretPage: React.FC = () => {
                   <SelectContent className="max-h-64 bg-popover dark:bg-zinc-950 border-border dark:border-white/10 text-popover-foreground dark:text-white">
                     {status.strategies.map((strat) => (
                       <SelectItem key={strat} value={strat} className="font-mono text-xs">
-                        {strat} {strat === 'general.bat' ? '★ (Стандарт)' : ''}
+                        {strat} {strat === defaultStrategy ? '★ (Стандарт)' : ''}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -402,7 +633,7 @@ const ZapretPage: React.FC = () => {
               </div>
             ) : (
               <div className="text-xs text-muted-foreground italic py-3">
-                Стратегии станут доступны после загрузки Zapret.
+                Стратегии станут доступны после загрузки {dpiName}.
               </div>
             )}
           </div>
@@ -443,18 +674,25 @@ const ZapretPage: React.FC = () => {
           <div className="space-y-3">
             <div className="flex items-center gap-2.5">
               <FileCode className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-              <h2 className="text-base font-semibold text-foreground">Версия и обновления Zapret</h2>
+              <h2 className="text-base font-semibold text-foreground">
+                Версия и обновления {dpiName}
+              </h2>
             </div>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Zapret скачивается напрямую из официального репозитория Flowseal в вашу рабочую папку
-              без засорения основного репозитория программы.
+              {isMac
+                ? 'SpoofDPI скачивается напрямую из официального репозитория xvzc/SpoofDPI в папку данных UzurNet и не требует прав root.'
+                : 'Zapret скачивается напрямую из официального репозитория Flowseal в вашу рабочую папку без засорения основного репозитория программы.'}
             </p>
 
             <div className="bg-muted/40 dark:bg-black/25 rounded-xl p-3 border border-border/50 dark:border-white/5 space-y-2">
               <div className="flex justify-between text-xs">
                 <span className="text-muted-foreground">Установленная версия:</span>
                 <span className="font-mono text-foreground font-medium">
-                  {status?.version ? `v${status.version}` : 'Не установлена'}
+                  {status?.version
+                    ? status.version.startsWith('v')
+                      ? status.version
+                      : `v${status.version}`
+                    : 'Не установлена'}
                 </span>
               </div>
               {status?.activeStrategy && (

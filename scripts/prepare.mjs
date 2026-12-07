@@ -4,15 +4,49 @@ import AdmZip from 'adm-zip'
 import path from 'path'
 import zlib from 'zlib'
 import { extract } from 'tar'
-import { execSync } from 'child_process'
 
 const cwd = process.cwd()
 const TEMP_DIR = path.join(cwd, 'node_modules/.temp')
+const VALID_PLATFORMS = new Set(['win32', 'darwin', 'linux'])
+const VALID_ARCHES = new Set(['x64', 'arm64', 'ia32'])
+
 let arch = process.arch
-const platform = process.platform
-if (process.argv.slice(2).length !== 0) {
-  arch = process.argv.slice(2)[0].replace('--', '')
+let platform = process.platform
+let outDirArg = 'extra'
+
+const cliArgs = process.argv.slice(2)
+for (let i = 0; i < cliArgs.length; i++) {
+  const arg = cliArgs[i]
+  if (arg.startsWith('--platform=')) {
+    platform = arg.slice('--platform='.length)
+  } else if (arg === '--platform' && i + 1 < cliArgs.length) {
+    platform = cliArgs[++i]
+  } else if (arg.startsWith('--arch=')) {
+    arch = arg.slice('--arch='.length)
+  } else if (arg === '--arch' && i + 1 < cliArgs.length) {
+    arch = cliArgs[++i]
+  } else if (arg.startsWith('--out-dir=')) {
+    outDirArg = arg.slice('--out-dir='.length)
+  } else if (arg === '--out-dir' && i + 1 < cliArgs.length) {
+    outDirArg = cliArgs[++i]
+  } else if (arg.startsWith('--')) {
+    const flag = arg.slice(2)
+    if (VALID_PLATFORMS.has(flag)) {
+      platform = flag
+    } else if (VALID_ARCHES.has(flag)) {
+      arch = flag
+    } else {
+      throw new Error(`Unknown CLI flag: "${arg}"`)
+    }
+  } else {
+    arch = arg
+  }
 }
+
+if (!outDirArg) {
+  throw new Error('--out-dir cannot be empty')
+}
+const OUT_DIR = path.isAbsolute(outDirArg) ? outDirArg : path.join(cwd, outDirArg)
 
 if (process.env.SKIP_PREPARE === '1') {
   console.log('Skipping prepare script...')
@@ -40,20 +74,22 @@ const MIHOMO_ALPHA_MAP = {
 
 // Fetch the latest alpha release version from the version.txt file
 async function getLatestAlphaVersion() {
-  try {
-    const response = await fetch(MIHOMO_ALPHA_VERSION_URL, {
-      method: 'GET'
-    })
-    let v = await response.text()
-    MIHOMO_ALPHA_VERSION = v.trim() // Trim to remove extra whitespaces
-    console.log(`Latest alpha version: ${MIHOMO_ALPHA_VERSION}`)
-  } catch (error) {
-    console.error('Error fetching latest alpha version:', error.message)
-    process.exit(1)
+  const response = await fetch(MIHOMO_ALPHA_VERSION_URL, {
+    method: 'GET'
+  })
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} for ${MIHOMO_ALPHA_VERSION_URL}`)
   }
+  const v = (await response.text()).trim()
+  if (!v.startsWith('v')) {
+    throw new Error(`Invalid alpha version: "${v}"`)
+  }
+  MIHOMO_ALPHA_VERSION = v
+  console.log(`Latest alpha version: ${MIHOMO_ALPHA_VERSION}`)
 }
 
 /* ======= mihomo release ======= */
+const FALLBACK_MIHOMO_VERSION = 'v1.19.34'
 const MIHOMO_VERSION_URL =
   'https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt'
 const MIHOMO_URL_PREFIX = `https://github.com/MetaCubeX/mihomo/releases/download`
@@ -70,18 +106,35 @@ const MIHOMO_MAP = {
 }
 
 // Fetch the latest release version from the version.txt file
-async function getLatestReleaseVersion() {
-  try {
-    const response = await fetch(MIHOMO_VERSION_URL, {
-      method: 'GET'
-    })
-    let v = await response.text()
-    MIHOMO_VERSION = v.trim() // Trim to remove extra whitespaces
-    console.log(`Latest release version: ${MIHOMO_VERSION}`)
-  } catch (error) {
-    console.error('Error fetching latest release version:', error.message)
-    process.exit(1)
+async function getLatestReleaseVersion(retries = 3) {
+  let lastError
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const response = await fetch(MIHOMO_VERSION_URL, {
+        method: 'GET'
+      })
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} for ${MIHOMO_VERSION_URL}`)
+      }
+      const v = (await response.text()).trim()
+      if (!v.startsWith('v')) {
+        throw new Error(`Invalid release version: "${v}"`)
+      }
+      MIHOMO_VERSION = v
+      console.log(`Latest release version: ${MIHOMO_VERSION}`)
+      return
+    } catch (error) {
+      lastError = error
+      console.warn(
+        `[WARN]: fetch release version attempt ${attempt}/${retries} failed:`,
+        error.message
+      )
+    }
   }
+  console.warn(
+    `[WARN]: Falling back to ${FALLBACK_MIHOMO_VERSION} after ${retries} failed attempts (${lastError?.message})`
+  )
+  MIHOMO_VERSION = FALLBACK_MIHOMO_VERSION
 }
 
 /*
@@ -98,10 +151,10 @@ if (WITH_ALPHA && !MIHOMO_ALPHA_MAP[`${platform}-${arch}`]) {
 // extraResources packs extra/ wholesale, so an alpha binary left by an earlier run would ship too
 if (!WITH_ALPHA) {
   const alphaFile = `mihomo-alpha${platform === 'win32' ? '.exe' : ''}`
-  fs.rmSync(path.join(cwd, 'extra', 'sidecar', alphaFile), { force: true })
+  fs.rmSync(path.join(OUT_DIR, 'sidecar', alphaFile), { force: true })
 }
 // mihomo reads country.mmdb ahead of geoip.metadb, so the latter is no longer shipped
-fs.rmSync(path.join(cwd, 'extra', 'files', 'geoip.metadb'), { force: true })
+fs.rmSync(path.join(OUT_DIR, 'files', 'geoip.metadb'), { force: true })
 
 /**
  * core info
@@ -145,7 +198,7 @@ function mihomo() {
 async function resolveSidecar(binInfo) {
   const { name, targetFile, zipFile, exeFile, downloadURL } = binInfo
 
-  const sidecarDir = path.join(cwd, 'extra', 'sidecar')
+  const sidecarDir = path.join(OUT_DIR, 'sidecar')
   const sidecarPath = path.join(sidecarDir, targetFile)
 
   fs.mkdirSync(sidecarDir, { recursive: true })
@@ -184,7 +237,7 @@ async function resolveSidecar(binInfo) {
         const extractedFilePath = path.join(tempDir, extractedFile)
         fs.renameSync(extractedFilePath, sidecarPath)
         console.log(`[INFO]: "${name}" file renamed to "${sidecarPath}"`)
-        execSync(`chmod 755 ${sidecarPath}`)
+        fs.chmodSync(sidecarPath, 0o755)
         console.log(`[INFO]: "${name}" chmod binary finished`)
       } else {
         throw new Error(`Expected file not found in ${tempDir}`)
@@ -203,7 +256,7 @@ async function resolveSidecar(binInfo) {
           .pipe(writeStream)
           .on('finish', () => {
             console.log(`[INFO]: "${name}" gunzip finished`)
-            execSync(`chmod 755 ${sidecarPath}`)
+            fs.chmodSync(sidecarPath, 0o755)
             console.log(`[INFO]: "${name}" chmod binary finished`)
             resolve()
           })
@@ -212,10 +265,10 @@ async function resolveSidecar(binInfo) {
     }
   } catch (err) {
     // 需要删除文件
-    fs.rmSync(sidecarPath)
+    fs.rmSync(sidecarPath, { force: true })
     throw err
   } finally {
-    fs.rmSync(tempDir, { recursive: true })
+    fs.rmSync(tempDir, { recursive: true, force: true })
   }
 }
 
@@ -225,7 +278,7 @@ async function resolveSidecar(binInfo) {
 async function resolveResource(binInfo) {
   const { file, downloadURL, needExecutable = false } = binInfo
 
-  const resDir = path.join(cwd, 'extra', 'files')
+  const resDir = path.join(OUT_DIR, 'files')
   const targetPath = path.join(resDir, file)
 
   if (fs.existsSync(targetPath)) {
@@ -236,7 +289,7 @@ async function resolveResource(binInfo) {
   await downloadFile(downloadURL, targetPath)
 
   if (needExecutable && platform !== 'win32') {
-    execSync(`chmod 755 ${targetPath}`)
+    fs.chmodSync(targetPath, 0o755)
     console.log(`[INFO]: ${file} chmod finished`)
   }
 
@@ -251,6 +304,9 @@ async function downloadFile(url, path) {
     method: 'GET',
     headers: { 'Content-Type': 'application/octet-stream' }
   })
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} for ${url}`)
+  }
   const buffer = await response.arrayBuffer()
   fs.writeFileSync(path, new Uint8Array(buffer))
 

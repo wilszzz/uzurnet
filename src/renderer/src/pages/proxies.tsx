@@ -13,6 +13,10 @@ import {
   ServerMetricItem
 } from '@renderer/utils/ipc'
 import { includesIgnoreCase } from '@renderer/utils/includes'
+import {
+  isExactServerExcluded,
+  isPatternServerExcluded
+} from '@renderer/utils/proxy-node'
 import ProxyItem from '@renderer/components/proxies/proxy-item'
 import ProxySettingModal from '@renderer/components/proxies/proxy-setting-modal'
 import {
@@ -26,7 +30,9 @@ import {
 import { cn } from '@renderer/lib/utils'
 import { motion, AnimatePresence } from 'motion/react'
 
-function getProviderName(proxy: ControllerProxiesDetail | ControllerGroupDetail): string | undefined {
+function getProviderName(
+  proxy: ControllerProxiesDetail | ControllerGroupDetail
+): string | undefined {
   return 'provider-name' in proxy ? proxy['provider-name'] : undefined
 }
 
@@ -35,11 +41,13 @@ const Proxies: React.FC = () => {
   const { controledMihomoConfig } = useControledMihomoConfig()
   const { mode = 'rule' } = controledMihomoConfig || {}
   const { groups = [], mutate } = useGroups()
-  const { appConfig } = useAppConfig()
+  const { appConfig, patchAppConfig } = useAppConfig()
   const {
     autoCloseConnection = true,
     delayTestConcurrency = 50,
-    proxyDisplayOrder = 'delay'
+    proxyDisplayOrder = 'delay',
+    autoSelectExcludedServers = [],
+    autoSelectExcludePatterns = ''
   } = appConfig || {}
 
   const [activeGroupIndex, setActiveGroupIndex] = useState(0)
@@ -53,10 +61,36 @@ const Proxies: React.FC = () => {
   const [serverMetrics, setServerMetrics] = useState<Record<string, ServerMetricItem>>({})
 
   // Optimistic UI state for active proxy selection
-  const [optimisticSelection, setOptimisticSelection] = useState<{ group: string; proxy: string } | null>(null)
+  const [optimisticSelection, setOptimisticSelection] = useState<{
+    group: string
+    proxy: string
+  } | null>(null)
 
   const delayingProxiesRef = useRef<Set<string>>(new Set())
   const [delayingTick, setDelayingTick] = useState(0)
+
+  const excludedServersRef = useRef<string[]>(autoSelectExcludedServers)
+  useEffect(() => {
+    excludedServersRef.current = autoSelectExcludedServers
+  }, [autoSelectExcludedServers])
+
+  const handleToggleExclude = useCallback(
+    (proxyName: string) => {
+      const current = excludedServersRef.current || []
+      const norm = proxyName.trim().normalize('NFC')
+      const exists = current.some((s) => s.trim().normalize('NFC') === norm)
+      const next = exists
+        ? current.filter((s) => s.trim().normalize('NFC') !== norm)
+        : [...current, proxyName]
+      void patchAppConfig({ autoSelectExcludedServers: next })
+      toast.info(
+        exists
+          ? `${proxyName}: ${t('autoSelect.includeNodeTooltip', 'Вернуть в автоподбор')}`
+          : `${proxyName}: ${t('autoSelect.excludeNodeTooltip', 'Исключить из автоподбора')}`
+      )
+    },
+    [patchAppConfig, t]
+  )
 
   // Listen for real-time server metrics updates and watchdog emergency switches
   useEffect(() => {
@@ -181,14 +215,18 @@ const Proxies: React.FC = () => {
 
     if (sortByDelay || proxyDisplayOrder === 'delay') {
       list = [...list].sort((a, b) => {
-        const aHist = a.history && a.history.length > 0 ? a.history[a.history.length - 1].delay : undefined
-        const bHist = b.history && b.history.length > 0 ? b.history[b.history.length - 1].delay : undefined
+        const aHist =
+          a.history && a.history.length > 0 ? a.history[a.history.length - 1].delay : undefined
+        const bHist =
+          b.history && b.history.length > 0 ? b.history[b.history.length - 1].delay : undefined
 
         const aMetric = serverMetrics[a.name]
         const bMetric = serverMetrics[b.name]
 
-        const aDelay = aHist !== undefined ? aHist : (aMetric?.lastDelay ?? aMetric?.emaDelay ?? -1)
-        const bDelay = bHist !== undefined ? bHist : (bMetric?.lastDelay ?? bMetric?.emaDelay ?? -1)
+        const aDelay =
+          aHist !== undefined ? aHist : (aMetric?.lastDelay ?? aMetric?.emaDelay ?? -1)
+        const bDelay =
+          bHist !== undefined ? bHist : (bMetric?.lastDelay ?? bMetric?.emaDelay ?? -1)
 
         // 1. Untested (-1) and Timeouts (0) go to the very bottom
         const aValid = aDelay > 0
@@ -273,7 +311,11 @@ const Proxies: React.FC = () => {
           {/* Toggle lowest ping sort */}
           <button
             onClick={() => setSortByDelay((prev) => !prev)}
-            title={sortByDelay ? 'Сортировка: по возрастанию пинга (активна)' : 'Включить сортировку по пингу'}
+            title={
+              sortByDelay
+                ? 'Сортировка: по возрастанию пинга (активна)'
+                : 'Включить сортировку по пингу'
+            }
             className={cn(
               'pm-btn flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg cursor-pointer transition-all',
               sortByDelay
@@ -305,7 +347,19 @@ const Proxies: React.FC = () => {
               setIsAutoSelecting(true)
               try {
                 const res = await runAutoSelectProxy()
-                if (res.success) {
+                if (!res.success) {
+                  toast.warning(res.message || t('autoSelect.noCandidates', 'Нет доступных серверов'))
+                } else if (
+                  res.results.length > 0 &&
+                  res.results.every((r) => r.reason === 'all_excluded')
+                ) {
+                  toast.warning(
+                    t(
+                      'autoSelect.allExcludedToast',
+                      'Все доступные серверы исключены из автоподбора. Снимите часть исключений.'
+                    )
+                  )
+                } else {
                   toast.success('Автовыбор наилучшего узла завершён')
                 }
               } catch (e) {
@@ -388,6 +442,12 @@ const Proxies: React.FC = () => {
                   isGroupDelaying={delayingProxiesRef.current.has(proxy.name)}
                   reliability={serverMetrics[proxy.name]?.reliability}
                   cachedDelay={serverMetrics[proxy.name]?.lastDelay}
+                  isExcludedExact={isExactServerExcluded(proxy.name, autoSelectExcludedServers)}
+                  isExcludedByPattern={isPatternServerExcluded(
+                    proxy.name,
+                    autoSelectExcludePatterns
+                  )}
+                  onToggleExclude={handleToggleExclude}
                 />
               </motion.div>
             ))}

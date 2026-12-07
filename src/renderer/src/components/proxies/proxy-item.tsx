@@ -3,7 +3,21 @@ import { cn } from '@renderer/lib/utils'
 import { mihomoUnfixedProxy } from '@renderer/utils/ipc'
 import { parseServerNode, getPingClass } from '@renderer/utils/proxy-node'
 import CountryFlag from '@renderer/components/common/country-flag'
-import { MapPin, CheckCircle2, ShieldCheck } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { MapPin, CheckCircle2, ShieldCheck, ZapOff } from 'lucide-react'
+
+const SPECIAL_NAMES = new Set([
+  'DIRECT',
+  'REJECT',
+  'REJECT-DROP',
+  'REJECTDROP',
+  'GLOBAL',
+  'COMPATIBLE',
+  'PASS',
+  'DNS'
+])
+
+const GROUP_TYPES = new Set(['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay'])
 
 interface Props {
   mutateProxies: () => void
@@ -19,6 +33,9 @@ interface Props {
   isGroupDelaying?: boolean
   reliability?: number
   cachedDelay?: number
+  isExcludedExact?: boolean
+  isExcludedByPattern?: boolean
+  onToggleExclude?: (proxyName: string) => void
 }
 
 const ProxyItem: React.FC<Props> = React.memo((props) => {
@@ -31,9 +48,13 @@ const ProxyItem: React.FC<Props> = React.memo((props) => {
     onProxyDelay,
     isGroupDelaying,
     reliability,
-    cachedDelay
+    cachedDelay,
+    isExcludedExact = false,
+    isExcludedByPattern = false,
+    onToggleExclude
   } = props
 
+  const { t } = useTranslation()
   const cardRef = useRef<HTMLDivElement | null>(null)
   const [loading, setLoading] = useState(false)
   const [animKey, setAnimKey] = useState(0)
@@ -109,7 +130,16 @@ const ProxyItem: React.FC<Props> = React.memo((props) => {
     return proxy.type || 'VLESS'
   }, [proxy])
 
+  const isConcreteNode = useMemo(() => {
+    if (!proxy || !proxy.name) return false
+    if ('all' in proxy) return false
+    if (proxy.type && GROUP_TYPES.has(proxy.type)) return false
+    if (SPECIAL_NAMES.has(proxy.name.toUpperCase())) return false
+    return true
+  }, [proxy])
+
   const fixed = group?.fixed && group.fixed === proxy.name
+  const isAnyExcluded = isExcludedExact || isExcludedByPattern
 
   // 3D Perspective Tilt on Hover (Prompt Motion Signature)
   const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -132,10 +162,20 @@ const ProxyItem: React.FC<Props> = React.memo((props) => {
   const handleMouseLeave = useCallback(() => {
     const card = cardRef.current
     if (!card) return
-    card.style.transform = 'perspective(1000px) rotateX(0deg) rotateY(0deg) translateY(0) scale3d(1, 1, 1)'
+    card.style.transform =
+      'perspective(1000px) rotateX(0deg) rotateY(0deg) translateY(0) scale3d(1, 1, 1)'
   }, [])
 
   const isLowPing = delay > 0 && delay < 120
+
+  const excludeTooltip = isExcludedExact
+    ? t('autoSelect.includeNodeTooltip', 'Вернуть в автоподбор')
+    : isExcludedByPattern
+      ? t(
+          'autoSelect.excludedByPatternTooltip',
+          'Исключён правилом ключевых слов (нажмите, чтобы также закрепить в списке)'
+        )
+      : t('autoSelect.excludeNodeTooltip', 'Исключить из автоподбора')
 
   return (
     <div
@@ -144,7 +184,7 @@ const ProxyItem: React.FC<Props> = React.memo((props) => {
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       className={cn(
-        'pm-card server-card select-none cursor-pointer relative overflow-hidden transition-all',
+        'pm-card server-card group select-none cursor-pointer relative overflow-hidden transition-all',
         selected && 'active',
         fixed && 'border-amber-500/40 bg-amber-500/5'
       )}
@@ -159,6 +199,25 @@ const ProxyItem: React.FC<Props> = React.memo((props) => {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {isConcreteNode && onToggleExclude && (
+            <button
+              type="button"
+              title={excludeTooltip}
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggleExclude(proxy.name)
+              }}
+              className={cn(
+                'p-1 rounded-md transition-all cursor-pointer',
+                isExcludedExact
+                  ? 'opacity-100 text-rose-400 bg-rose-500/15 border border-rose-500/30 hover:bg-rose-500/25'
+                  : 'opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-rose-400 hover:bg-rose-500/10'
+              )}
+            >
+              <ZapOff className="size-3.5" />
+            </button>
+          )}
+
           {fixed && (
             <button
               type="button"
@@ -204,7 +263,7 @@ const ProxyItem: React.FC<Props> = React.memo((props) => {
         </div>
       </div>
 
-      {/* Tags row: Clean protocol + Reliability Score Badge */}
+      {/* Tags row: Clean protocol + Reliability Score Badge + Auto-Select Exclusion Badge */}
       <div className="server-tags flex items-center gap-1.5 mt-2 flex-wrap">
         <span className={cn('srv-badge font-mono', isLowPing && 'fast')}>{displayType}</span>
         {isLowPing && <span className="srv-badge fast">Быстрый</span>}
@@ -222,6 +281,15 @@ const ProxyItem: React.FC<Props> = React.memo((props) => {
           >
             <ShieldCheck className="size-2.5" />
             <span>{reliability}%</span>
+          </span>
+        )}
+        {isConcreteNode && isAnyExcluded && (
+          <span
+            title={excludeTooltip}
+            className="srv-badge flex items-center gap-1 text-rose-400 bg-rose-500/10 border-rose-500/25"
+          >
+            <ZapOff className="size-2.5" />
+            <span>{t('autoSelect.excludedBadge', 'Без автовыбора')}</span>
           </span>
         )}
       </div>

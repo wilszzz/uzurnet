@@ -113,7 +113,10 @@ interface AppConfig {
   autoSelectInterval?: number
   autoSelectTolerance?: number
   autoSelectExcludePatterns?: string
+  autoSelectExcludedServers?: string[]
   autoSelectNotify?: boolean
+  tgWsProxyEnabled?: boolean
+  tgWsProxyAutoUpdate?: boolean
 }
 
 interface ProfileConfig {
@@ -158,4 +161,27 @@ interface CoreState {
   status: 'starting' | 'running' | 'stopped' | 'error'
   // `at` identifies the failure, so the UI can tell a new one from one the user already closed
   error?: { reason: CoreErrorReason; detail: string; at: number }
+}
+
+interface SelectableProxyNode {
+  name: string
+  type: string
+  groups: string[]
+  delay?: number
+  serverDescription?: string
+}
+
+interface TgWsProxyStatus {
+  installed: boolean
+  running: boolean
+  updating: boolean
+  downloading: boolean
+  progress?: number | null
+  version: string | null
+  latestVersion?: string | null
+  hasUpdate?: boolean
+  host: string
+  port: number
+  proxyUrl: string | null
+  autoUpdate: boolean
 }

@@ -178,18 +178,17 @@ async function migration(): Promise<void> {
 }
 
 function initDeeplink(): void {
+  const protocols = ['clash', 'mihomo', 'koala-clash', 'uzurnet']
   if (process.defaultApp) {
     if (process.argv.length >= 2) {
-      app.setAsDefaultProtocolClient('clash', process.execPath, [path.resolve(process.argv[1])])
-      app.setAsDefaultProtocolClient('mihomo', process.execPath, [path.resolve(process.argv[1])])
-      app.setAsDefaultProtocolClient('koala-clash', process.execPath, [
-        path.resolve(process.argv[1])
-      ])
+      for (const protocol of protocols) {
+        app.setAsDefaultProtocolClient(protocol, process.execPath, [path.resolve(process.argv[1])])
+      }
     }
   } else {
-    app.setAsDefaultProtocolClient('clash')
-    app.setAsDefaultProtocolClient('mihomo')
-    app.setAsDefaultProtocolClient('koala-clash')
+    for (const protocol of protocols) {
+      app.setAsDefaultProtocolClient(protocol)
+    }
   }
 }
 

@@ -162,3 +162,7 @@ export function rulesDir(): string {
 export function rulePath(id: string): string {
   return path.join(rulesDir(), `${id}.yaml`)
 }
+
+export function tgWsProxyDir(): string {
+  return path.join(dataDir(), 'tg-ws-proxy')
+}

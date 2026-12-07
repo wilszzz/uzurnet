@@ -1,6 +1,6 @@
 #!/bin/sh
 
-APP_NAME="Koala Clash"
+APP_NAME="UzurNet"
 CORRECT_PATH="/Applications/${APP_NAME}.app"
 WRONG_PATH="/Applications/${APP_NAME}.localized/${APP_NAME}.app"
 
@@ -11,8 +11,10 @@ if [ -d "$WRONG_PATH" ] && [ ! -d "$CORRECT_PATH" ]; then
 fi
 
 # --- Set suid on mihomo binaries ---
-chown root:admin "$CORRECT_PATH/Contents/Resources/sidecar/mihomo"
-chmod +s "$CORRECT_PATH/Contents/Resources/sidecar/mihomo"
+if [ -f "$CORRECT_PATH/Contents/Resources/sidecar/mihomo" ]; then
+    chown root:admin "$CORRECT_PATH/Contents/Resources/sidecar/mihomo"
+    chmod +s "$CORRECT_PATH/Contents/Resources/sidecar/mihomo"
+fi
 # The alpha core ships only with builds that opted into it
 if [ -f "$CORRECT_PATH/Contents/Resources/sidecar/mihomo-alpha" ]; then
     chown root:admin "$CORRECT_PATH/Contents/Resources/sidecar/mihomo-alpha"

@@ -26,6 +26,7 @@ import PubSub from 'pubsub-js'
 import {
   manualGrantCorePermition,
   mihomoUpgrade,
+  mihomoVersion,
   restartCore,
   revokeCorePermission,
   installedCores,
@@ -44,7 +45,7 @@ import {
   getEffectiveLogLevel,
   mihomoApplyLogLevel
 } from '@renderer/utils/ipc'
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import ControllerSetting from '@renderer/components/mihomo/controller-setting'
 import EnvSetting from '@renderer/components/mihomo/env-setting'
@@ -80,7 +81,17 @@ const Mihomo: React.FC = () => {
   // Picking the alpha core before it is downloaded only offers the download, the running core stays
   const [pendingAlpha, setPendingAlpha] = useState(false)
   const { data: cores, mutate: mutateCores } = useSWR('installedCores', installedCores)
+  const { data: coreVersion, mutate: mutateCoreVersion } = useSWR('mihomoVersion', mihomoVersion)
   const alphaInstalled = !cores || cores.includes('mihomo-alpha')
+
+  useEffect(() => {
+    const token = PubSub.subscribe('mihomo-core-changed', () => {
+      mutateCoreVersion()
+    })
+    return () => {
+      PubSub.unsubscribe(token)
+    }
+  }, [mutateCoreVersion])
 
   const onChangeNeedRestart = async (patch: Partial<MihomoConfig>): Promise<void> => {
     await patchControledMihomoConfig(patch)
@@ -108,6 +119,7 @@ const Mihomo: React.FC = () => {
       await patchAppConfig({ [key]: value })
       await restartCore()
       PubSub.publish('mihomo-core-changed')
+      await mutateCoreVersion()
     } catch (e) {
       toast.error(`${e}`)
     }
@@ -117,7 +129,10 @@ const Mihomo: React.FC = () => {
     try {
       setUpgrading(true)
       await mihomoUpgrade()
-      setTimeout(() => PubSub.publish('mihomo-core-changed'), 2000)
+      setTimeout(() => {
+        PubSub.publish('mihomo-core-changed')
+        mutateCoreVersion()
+      }, 2000)
     } catch (e) {
       if (typeof e === 'string' && e.includes('already using latest version')) {
         new Notification(t('pages.mihomo.alreadyLatest'))
@@ -360,9 +375,15 @@ const Mihomo: React.FC = () => {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="mihomo">{t('pages.mihomo.builtinStable')}</SelectItem>
+                <SelectItem value="mihomo">
+                  {t('pages.mihomo.builtinStable')}
+                  {core === 'mihomo' && coreVersion?.version ? ` (${coreVersion.version})` : ''}
+                </SelectItem>
                 <SelectItem value="mihomo-alpha">
                   {t('pages.mihomo.builtinPreview')}
+                  {core === 'mihomo-alpha' && coreVersion?.version
+                    ? ` (${coreVersion.version})`
+                    : ''}
                   {!alphaInstalled && (
                     <span className="ml-1 text-muted-foreground">
                       {t('pages.mihomo.alphaCoreNotDownloaded')}
