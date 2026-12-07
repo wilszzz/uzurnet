@@ -6,15 +6,6 @@ on:
       version:
         description: 'Tag version to release'
         required: false
-#  push:
-#    branches:
-#      - master
-#    tags:
-#      - v*
-#    paths-ignore:
-#      - 'README.md'
-#      - '.github/ISSUE_TEMPLATE/**'
-#      - '.github/workflows/issues.yml'
 
 jobs:
   build:
@@ -28,33 +19,6 @@ jobs:
           - os: windows-latest
             arch: x64
             format: nsis
-          - os: windows-latest
-            arch: arm64
-            format: 7z
-          - os: windows-latest
-            arch: arm64
-            format: nsis
-
-          - os: ubuntu-latest
-            arch: x64
-            format: deb
-          - os: ubuntu-latest
-            arch: x64
-            format: rpm
-          - os: ubuntu-latest
-            arch: x64
-            format: pacman
-          - os: ubuntu-latest
-            arch: arm64
-            format: deb
-          - os: ubuntu-latest
-            arch: arm64
-            format: rpm
-          - os: ubuntu-latest
-            arch: arm64
-            format: pacman
-
-          # macos-latest (macOS 26) breaks electron-builder keychain setup
           - os: macos-15
             arch: x64
           - os: macos-15
@@ -91,11 +55,6 @@ jobs:
 
           jq --arg version "$RELEASE_VERSION" '.version = $version' package.json > tmp.json && mv tmp.json package.json
 
-      - name: Install Build Tools
-        if: matrix.os == 'ubuntu-latest' && matrix.format == 'pacman'
-        run: |
-          sudo apt-get update && sudo apt-get install -y libarchive-tools fakeroot
-
       - name: Install Dependencies and Prepare
         env:
           npm_config_arch: ${{ matrix.arch }}
@@ -117,7 +76,6 @@ jobs:
         env:
           npm_config_arch: ${{ matrix.arch }}
           npm_config_target_arch: ${{ matrix.arch }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE == '' && 'false' || 'true' }}
           CSC_LINK: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE || '' }}
           CSC_KEY_PASSWORD: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
           CSC_NAME: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_SIGNING_IDENTITY || '' }}
@@ -129,13 +87,11 @@ jobs:
         run: |
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
             pnpm build:win ${{ matrix.format }} --${{ matrix.arch }}
-          elif [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
-            pnpm build:linux ${{ matrix.format }} --${{ matrix.arch }}
           else
             if [ "${{ env.APPLE_CERTIFICATE_PRESENT }}" == "true" ]; then
               pnpm build:mac --${{ matrix.arch }}
             else
-              pnpm build:mac --${{ matrix.arch }} -c.mac.identity=-
+              pnpm build:mac --${{ matrix.arch }} --config.mac.identity=-
             fi
           fi
 
@@ -149,6 +105,7 @@ jobs:
           }
 
       - name: Generate latest.yml
+        if: matrix.os == 'windows-latest' && matrix.format == 'nsis'
         shell: bash
         run: SKIP_CHANGELOG=1 pnpm updater
 
@@ -164,6 +121,7 @@ jobs:
             changelog.md
 
   pre-release:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.version == ''
     needs: [build]
     runs-on: ubuntu-latest
     steps:
@@ -216,43 +174,55 @@ jobs:
       - name: Update Version
         run: |
           INPUT_VERSION="${{ github.event.inputs.version }}"
+          if [ -z "$INPUT_VERSION" ]; then
+            INPUT_VERSION="${GITHUB_REF_NAME}"
+          fi
           CLEAN_VERSION=$(echo "$INPUT_VERSION" | sed 's/^v//')
           if [[ ! "$CLEAN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid version format: $INPUT_VERSION"
             exit 1
           fi
+          echo "RELEASE_TAG=v${CLEAN_VERSION}" >> "$GITHUB_ENV"
           jq --arg version "$CLEAN_VERSION" '.version = $version' package.json > tmp.json && mv tmp.json package.json
 
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
           git add package.json
-          git commit -m "update version to $CLEAN_VERSION"
-          git push
+          if ! git diff --cached --quiet; then
+            git commit -m "update version to $CLEAN_VERSION"
+            git push
+          fi
+
+      - name: Download Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: bin/
+          merge-multiple: true
 
       - name: Install Dependencies and Updater
         run: |
           npm install -g pnpm
           SKIP_PREPARE=1 pnpm install
+          if [ -f bin/latest.yml ]; then
+            mkdir -p dist
+            cp bin/latest.yml dist/latest.yml
+          fi
           pnpm updater
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: bin/
-          merge-multiple: true
 
       - name: Delete Current
         continue-on-error: true
         uses: 8Mi-Tech/delete-release-assets-action@main
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ github.event.inputs.version != '' && github.event.inputs.version || github.ref }}
+          tag: ${{ env.RELEASE_TAG }}
           deleteOnlyFromDrafts: false
 
       - name: Publish Release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.version != '' && github.event.inputs.version || github.ref }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: UzurNet ${{ env.RELEASE_TAG }}
           body_path: changelog.md
           files: |
             latest.yml
@@ -264,11 +234,9 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GROUP_ID: ${{ secrets.TELEGRAM_TO_GROUP }}
           CHANNEL_ID: ${{ secrets.TELEGRAM_TO_CHANNEL }}
-        run: pnpm telegram
-
-  aur:
-    needs: [release]
-    uses: ./.github/workflows/aur-publish.yml
-    with:
-      tag: ${{ github.event.inputs.version != '' && github.event.inputs.version || github.ref_name }}
-    secrets: inherit
+        run: |
+          if [ -n "$TELEGRAM_TOKEN" ]; then
+            pnpm telegram
+          else
+            echo "Skipping Telegram alert (TELEGRAM_TOKEN not configured)"
+          fi

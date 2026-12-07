@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20M1--M4%20%7C%20Intel-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
     <img src="https://img.shields.io/badge/Core-Mihomo-10B981?style=flat-square" alt="Mihomo Core" />
     <img src="https://img.shields.io/badge/UI-Fluent%20Acrylic%20%26%20macOS%20Vibrancy-06B6D4?style=flat-square" alt="Fluent & Vibrancy UI" />
-    <a href="https://github.com/zwanter/uzurnet/releases"><img src="https://img.shields.io/github/v/release/zwanter/uzurnet?style=flat-square&color=emerald&label=Version" alt="Version" /></a>
+    <a href="https://github.com/wilszzz/uzurnet/releases"><img src="https://img.shields.io/github/v/release/wilszzz/uzurnet?style=flat-square&color=emerald&label=Version" alt="Version" /></a>
     <img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="License" />
   </p>
 </div>
@@ -30,7 +30,7 @@
 
 ## 📥 Установка
 
-Актуальные сборки доступны на странице [Releases](https://github.com/zwanter/uzurnet/releases):
+Актуальные сборки доступны на странице [Releases](https://github.com/wilszzz/uzurnet/releases):
 
 ### Windows 10/11
 - **Установщик (Setup)**: `UzurNet_x64-setup.exe` (автоматическая установка, создание ярлыков, интеграция в систему).
@@ -59,7 +59,7 @@
 
 ```bash
 # 1. Клонирование репозитория
-git clone https://github.com/zwanter/uzurnet.git
+git clone https://github.com/wilszzz/uzurnet.git
 cd uzurnet
 
 # 2. Установка зависимостей и подготовка бинарников ядра

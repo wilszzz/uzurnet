@@ -8,7 +8,8 @@ const { version } = JSON.parse(pkg)
 
 let changelog = extractVersionSection(rawChangelog, version)
 const tag = version.startsWith('v') ? version : `v${version}`
-const downloadUrl = `https://github.com/zwanter/uzurnet/releases/download/${tag}`
+const repo = process.env.GITHUB_REPOSITORY || 'wilszzz/uzurnet'
+const downloadUrl = `https://github.com/${repo}/releases/download/${tag}`
 
 const badge = (format, label, logo) =>
   `https://img.shields.io/badge/${format}-default?style=flat&logo=${logo}&label=${encodeURIComponent(label)}`

@@ -17,7 +17,7 @@ let downloadCancelToken: CancelTokenSource | null = null
 
 export async function checkUpdate(): Promise<AppVersion | undefined> {
   const { 'mixed-port': mixedPort = 0 } = (await getRuntimeConfig()) ?? {}
-  const url = 'https://github.com/zwanter/uzurnet/releases/latest/download/latest.yml'
+  const url = 'https://github.com/wilszzz/uzurnet/releases/latest/download/latest.yml'
   const res = await axios.get(url, {
     headers: { 'Content-Type': 'application/octet-stream' },
     ...(mixedPort != 0 && {
@@ -85,7 +85,7 @@ export async function downloadAndInstallUpdate(version: string): Promise<void> {
 
     for (const tag of candidateTags) {
       try {
-        const apiUrl = `https://api.github.com/repos/zwanter/uzurnet/releases/tags/${tag}`
+        const apiUrl = `https://api.github.com/repos/wilszzz/uzurnet/releases/tags/${tag}`
         releaseRes = await axios.get(apiUrl, apiRequestConfig)
         break
       } catch (err) {
@@ -116,7 +116,7 @@ export async function downloadAndInstallUpdate(version: string): Promise<void> {
       throw new Error(`${t('error.sha256NotFound')}: "${file}"`)
     }
     const expectedHash = matchedAsset.digest.split(':')[1].toLowerCase()
-    const downloadUrl = matchedAsset.browser_download_url || `https://github.com/zwanter/uzurnet/releases/download/${releaseTag}/${file}`
+    const downloadUrl = matchedAsset.browser_download_url || `https://github.com/wilszzz/uzurnet/releases/download/${releaseTag}/${file}`
 
     if (!existsSync(path.join(dataDir(), file))) {
       const res = await axios.get(downloadUrl, {
